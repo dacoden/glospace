@@ -49,7 +49,7 @@ pub enum Gap {
 
 /// Diagnostic only. No constructor from saved configuration or user flags.
 /// The distribution policy and the user's decision remain separate checks.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolidQualification {
     operation: SharedSolid,
     observed: VersionEvidence,
@@ -57,6 +57,14 @@ pub struct SolidQualification {
 }
 
 impl SolidQualification {
+    pub fn operation(&self) -> SharedSolid {
+        self.operation
+    }
+
+    pub fn observed(&self) -> VersionEvidence {
+        self.observed
+    }
+
     pub fn missing(&self) -> &[Gap] {
         self.missing
     }
@@ -121,3 +129,47 @@ mod tests {
         }
     }
 }
+
+/// Replay previously classified evidence. Ordering is host observation order.
+/// An apparently clean pair could still be queued traffic from a different
+/// operation. There is deliberately no "ready" outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessingTrace {
+    #[default]
+    BeforeSubmission,
+    AwaitingStart,
+    AwaitingEnd,
+    PairObserved,
+    ConflictingTraffic,
+}
+
+impl ProcessingTrace {
+    pub fn submitted(&mut self) {
+        *self = match self {
+            Self::BeforeSubmission => Self::AwaitingStart,
+            _ => Self::ConflictingTraffic,
+        };
+    }
+
+    pub fn observe(&mut self, report: crate::supervised::PassiveReport) {
+        use crate::supervised::PassiveReport::{StatusEnd, StatusStart};
+        *self = match (*self, report) {
+            (Self::AwaitingStart, StatusStart) => Self::AwaitingEnd,
+            (Self::AwaitingEnd, StatusEnd) => Self::PairObserved,
+            _ => Self::ConflictingTraffic,
+        };
+    }
+
+    pub fn unresolved(self) -> &'static str {
+        match self {
+            Self::BeforeSubmission => "No host submission recorded",
+            Self::AwaitingStart => "No processing start observed",
+            Self::AwaitingEnd => "No processing end observed",
+            Self::PairObserved => "Processing pair observed. Attribution and retirement unproven",
+            Self::ConflictingTraffic => "Unexpected or out-of-order traffic",
+        }
+    }
+}
+
+#[cfg(test)]
+mod faults;

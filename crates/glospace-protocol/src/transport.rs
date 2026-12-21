@@ -199,13 +199,16 @@ impl GmmkDevice {
         })
     }
 
-    /// Only restricts an existing submission. This cannot initiate I/O.
+    /// Narrow an existing submission and bind its diagnostic assessment to
+    /// the same connection. No HID exchange. The legacy manual policy stays
+    /// separate from qualification for any future distribution.
     pub fn restrict_to_shared_solid(
         &self,
         expected: crate::solid::SharedSolid,
     ) -> Result<(), String> {
+        let observation = self.version_evidence().map_err(|e| e.to_string())?;
         self.journal
-            .restrict_solid(expected)
+            .restrict_solid(expected.qualification(observation))
             .map_err(|e| e.to_string())
     }
 

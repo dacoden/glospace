@@ -196,7 +196,7 @@ pub(crate) struct Journal {
     marker_required: Cell<bool>,
     poisoned: Cell<bool>,
     last_selector: Cell<Option<Target>>,
-    solid: Cell<Option<crate::solid::SharedSolid>>,
+    solid: Cell<Option<crate::solid::SolidQualification>>,
     _domain: ProcessLock,
     state_lock: Option<File>,
 }
@@ -332,7 +332,7 @@ impl Journal {
 
     /// Narrow an already admitted action after its existing context check.
     /// No new scope, journal format, credential or grant of write access.
-    pub fn restrict_solid(&self, solid: crate::solid::SharedSolid) -> Result<(), GmmkError> {
+    pub fn restrict_solid(&self, solid: crate::solid::SolidQualification) -> Result<(), GmmkError> {
         self.healthy()?;
         if self.record.get().is_some()
             || self.solid.get().is_some()
@@ -352,7 +352,7 @@ impl Journal {
         self.healthy()?;
         self.last_selector.set(None);
         if let Some(expected) = self.solid.get() {
-            if self.record.get().is_some() || payload != expected.payload() {
+            if self.record.get().is_some() || payload != expected.operation().payload() {
                 self.poison();
                 return Err(error("Unexpected or repeated shared Solid report"));
             }
@@ -534,9 +534,10 @@ mod tests {
             if stage == "preflight" {
                 std::process::exit(42);
             }
-            let mut payload = [0; 64];
-            payload[0] = 7;
-            j.before_send(&payload).unwrap();
+            observed(&j, 0, 0);
+            j.restrict_solid(solid().qualification(crate::VersionEvidence::SupportPackageMatch))
+                .unwrap();
+            j.before_send(solid().payload()).unwrap();
             assert!(matches!(
                 load(&j.file).unwrap().unwrap().phase,
                 Phase::Submitting
@@ -545,6 +546,15 @@ mod tests {
                 std::process::exit(42);
             }
             j.after_send().unwrap();
+            if stage == "settling" {
+                use crate::{solid::ProcessingTrace, supervised::PassiveReport::*};
+                let mut trace = ProcessingTrace::default();
+                trace.submitted();
+                trace.observe(StatusStart);
+                trace.observe(StatusEnd);
+                assert_eq!(trace, ProcessingTrace::PairObserved);
+                std::process::exit(42);
+            }
             if stage == "verification" {
                 std::process::exit(42);
             }
@@ -574,6 +584,7 @@ mod tests {
             "prepared",
             "transfer",
             "verification",
+            "settling",
             "local_save",
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -587,7 +598,7 @@ mod tests {
             ));
             drop(j);
             assert_eq!(child(root, stage), 42);
-            let block = matches!(stage, "transfer" | "verification");
+            let block = matches!(stage, "transfer" | "verification" | "settling");
             assert_eq!(client(root, false).is_err(), block);
             assert_eq!(client(root, true).is_err(), block);
             // New runtime lease, boot, port and identity cannot clear an old ambiguity.
@@ -603,7 +614,7 @@ mod tests {
                     "preflight" => None,
                     "prepared" => Some(Phase::Prepared),
                     "transfer" => Some(Phase::Submitting),
-                    "verification" => Some(Phase::Submitted),
+                    "verification" | "settling" => Some(Phase::Submitted),
                     _ => Some(Phase::Completed),
                 }
             );
@@ -824,6 +835,40 @@ mod tests {
         j.capture_selector(&reply);
     }
 
+    #[test]
+    fn neither_visual_success_nor_a_processing_pair_can_finish_a_qualification() {
+        use crate::{solid::ProcessingTrace, supervised::PassiveReport::*, VersionEvidence};
+        for statuses in [
+            vec![],
+            vec![StatusStart],
+            vec![StatusStart, StatusEnd],
+            vec![StatusEnd],
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let failure = j
+                .run(Target::Pair(0, 0), || {
+                    observed(&j, 0, 0);
+                    let assessment = solid().qualification(VersionEvidence::SupportPackageMatch);
+                    j.restrict_solid(assessment).unwrap();
+                    j.before_send(solid().payload()).unwrap();
+                    j.after_send().unwrap();
+                    let mut trace = ProcessingTrace::default();
+                    trace.submitted();
+                    for report in statuses {
+                        trace.observe(report);
+                    }
+                    // A visual match supplies no additional ordering. End this
+                    // synthetic qualification explicitly at its unresolved fence.
+                    Err::<(), _>(trace.unresolved().to_owned())
+                })
+                .unwrap_err();
+            assert!(failure.contains(STOP));
+            assert_eq!(load(&j.file).unwrap().unwrap().phase, Phase::Ambiguous);
+            assert!(admit(&j.file).is_err());
+        }
+    }
+
     fn solid() -> crate::solid::SharedSolid {
         crate::solid::SharedSolid::new([1, 2, 3], 40).unwrap()
     }
@@ -845,7 +890,8 @@ mod tests {
                         3 => j.capture_selector(&[0, 0x85, 0, 0]),
                         _ => {}
                     }
-                    j.restrict_solid(solid()).map_err(|e| e.to_string())
+                    j.restrict_solid(solid().qualification(crate::VersionEvidence::Unobserved))
+                        .map_err(|e| e.to_string())
                 })
                 .is_err());
             assert!(!j.file.exists());
@@ -858,7 +904,8 @@ mod tests {
             other[i] ^= 1;
             assert!(j
                 .run(Target::Pair(1, 2), || {
-                    j.restrict_solid(solid()).unwrap();
+                    j.restrict_solid(solid().qualification(crate::VersionEvidence::Unobserved))
+                        .unwrap();
                     j.before_send(&other).map_err(|e| e.to_string())
                 })
                 .is_err());
@@ -873,7 +920,8 @@ mod tests {
             let j = client(tmp.path(), true).unwrap();
             let result = j.run(Target::Pair(0, 1), || {
                 observed(&j, 0, 1);
-                j.restrict_solid(solid()).unwrap();
+                j.restrict_solid(solid().qualification(crate::VersionEvidence::Unobserved))
+                    .unwrap();
                 j.before_send(solid().payload()).unwrap();
                 j.after_send().unwrap();
                 if let Some(cmd) = follow {
