@@ -23,6 +23,7 @@ pub mod mapping;
 mod performance;
 mod profile;
 mod report;
+pub mod solid;
 mod transaction;
 mod transport;
 pub use transaction::{transaction_status, Target};

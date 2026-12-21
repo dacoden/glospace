@@ -121,7 +121,10 @@ pub(super) fn panel(
             .iter()
             .any(|op| matches!(op, Op::SetPerKeyLighting { .. }));
         let clear = ops.iter().any(|op| matches!(op, Op::SetLighting { .. }));
-        if table {
+        if let Ok(Some(solid)) = glospace_core::planner::shared_solid(ops) {
+            ui.small("One base report preserves key and badge overrides. Solid color can change across profiles using Solid. Brightness follows the active profile.");
+            ui.monospace(format!("Base payload {:02X?}", &solid.payload()[..9]));
+        } else if table {
             ui.small("Replaces all key and badge overrides. Omitted entries follow the base. Breathing overrides share one timing and phase.");
         } else if clear {
             ui.small("Linked solid clears key and badge overrides.");

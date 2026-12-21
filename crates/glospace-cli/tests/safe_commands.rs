@@ -493,3 +493,32 @@ fn config_backup_preserves_original_version_and_does_not_clobber() {
         );
     }
 }
+
+#[test]
+fn preview_refuses_preserving_paired_and_side_solid_before_discovery() {
+    if glospace_protocol::MANUAL_CONFIGURATION {
+        return;
+    }
+    for target in ["keybed", "both", "side"] {
+        let result = cli()
+            .args([
+                "--trace-hid",
+                "--device-path",
+                "/not-a-device",
+                "set-zone-lighting",
+                "--target",
+                target,
+                "--color",
+                "1234FF",
+                "--brightness",
+                "40",
+                "--confirm",
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(err.contains(glospace_protocol::OBSERVATION_ONLY), "{err}");
+        assert!(!err.contains("TX ["));
+    }
+}

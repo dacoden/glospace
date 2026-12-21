@@ -15,6 +15,24 @@ use std::collections::BTreeSet;
 
 pub type Pair = (u8, u8);
 
+/// Classify the entire validated sequence, never a display name, prefix
+/// or one member of a composition. The caller still owns target validation.
+pub fn shared_solid(ops: &[Op]) -> Result<Option<glospace_protocol::solid::SharedSolid>, String> {
+    let [Op::SetZoneLighting {
+        target: LightingTarget::Keybed,
+        red,
+        green,
+        blue,
+        brightness_percent,
+    }] = ops
+    else {
+        return Ok(None);
+    };
+    glospace_protocol::solid::SharedSolid::new([*red, *green, *blue], *brightness_percent)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 /// Global macro content first, then a verified ordinary baseline at the
 /// selected pair, sparse record patches, and only then active HE activation.
 #[derive(Debug, PartialEq, Eq)]
@@ -599,5 +617,58 @@ mod tests {
                 rate_hz: 1000
             }])
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod solid_tests {
+    use super::*;
+    #[test]
+    fn exact_shape_only_no_clear_pairs_or_compositions() {
+        let zone = |target, brightness_percent| Op::SetZoneLighting {
+            target,
+            red: 1,
+            green: 2,
+            blue: 3,
+            brightness_percent,
+        };
+        let base = zone(LightingTarget::Keybed, 46);
+        assert!(shared_solid(&[]).unwrap().is_none());
+        assert!(shared_solid(&[zone(LightingTarget::Keybed, 101)]).is_err());
+        assert_eq!(
+            shared_solid(std::slice::from_ref(&base))
+                .unwrap()
+                .unwrap()
+                .payload()[3],
+            10
+        );
+        let other = [
+            zone(LightingTarget::Both, 46),
+            zone(LightingTarget::Side, 46),
+            Op::SetLighting {
+                red: 1,
+                green: 2,
+                blue: 3,
+                brightness_percent: 46,
+            },
+            Op::SetPerKeyLighting { keys: vec![] },
+            Op::SetInputLatency { latency_ms: 2 },
+            Op::SetPollingRate {
+                profile: 0,
+                rate_hz: 2000,
+            },
+            Op::SetProfile {
+                profile: 0,
+                layer: 0,
+            },
+            Op::Reset,
+            Op::CalibrateFull,
+        ];
+        for op in other {
+            assert!(shared_solid(std::slice::from_ref(&op)).unwrap().is_none());
+            assert!(shared_solid(&[base.clone(), op.clone()]).unwrap().is_none());
+            assert!(shared_solid(&[op, base.clone()]).unwrap().is_none());
+        }
+        assert!(shared_solid(&[base.clone(), base]).unwrap().is_none());
     }
 }

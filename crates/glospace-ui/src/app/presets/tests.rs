@@ -2377,3 +2377,41 @@ fn saved_advanced_ownership_blocks_only_overlapping_manual_performance() {
     assert_eq!(enabled(&mut app), glospace_core::MANUAL_CONFIGURATION);
     assert!(app.receiver.is_none());
 }
+
+#[test]
+fn shared_menu_solid_is_one_preserving_report_even_for_an_unsaved_draft() {
+    use glospace_core::planner::{shared_solid, Planner};
+    use glospace_core::presets::{apply_preset, Color};
+    let app = app();
+    let mut draft = Preset::empty("Light", KeyboardLayout::Iso);
+    draft.kind = PresetKind::Lighting;
+    let color = Color {
+        rgb: [0x12, 0x34, 0xff],
+        brightness: 40,
+    };
+    let choice = controls::options_for(color.clone(), 90)
+        .into_iter()
+        .find(|(label, _)| *label == "Solid")
+        .unwrap()
+        .1;
+    let planner = Planner::new(&app.config, "fixture", (0, 0)).unwrap();
+    draft.lighting = Some(choice);
+    let ops = planner.review(&draft).unwrap().into_manual().unwrap();
+    planner.check_manual(&ops).unwrap();
+    let base = shared_solid(&ops).unwrap().unwrap();
+    assert_eq!(
+        &base.payload()[..9],
+        &[7, 7, 10, 8, 9, 0x12, 0x34, 0xff, 0x91]
+    );
+    assert!(base.payload()[9..].iter().all(|&b| b == 0));
+    if !glospace_core::MANUAL_CONFIGURATION {
+        assert_eq!(
+            apply_preset(&app.config, &draft, &app.devices[0], 0, 0).unwrap_err(),
+            glospace_core::OBSERVATION_ONLY
+        );
+    }
+    draft.lighting = Some(PresetLighting::Solid { color });
+    let destructive = planner.review(&draft).unwrap().into_manual().unwrap();
+    assert!(shared_solid(&destructive).unwrap().is_none());
+    assert!(app.receiver.is_none());
+}

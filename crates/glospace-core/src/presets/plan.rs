@@ -473,6 +473,7 @@ pub fn apply_selected(
         return Err("Unsupported manual target".into());
     }
     glospace_protocol::require_manual_configuration()?;
+    let solid = crate::planner::shared_solid(operations)?;
     let device = crate::backend::discovery::open_selected(descriptor)?;
     let scope = if operations
         .iter()
@@ -491,6 +492,9 @@ pub fn apply_selected(
                 active_tuple_for_apply(&response)
             },
             |operation| {
+                if let Some(expected) = solid {
+                    device.restrict_to_shared_solid(expected)?;
+                }
                 crate::backend::execute_sequence_on_device(
                     &device,
                     std::slice::from_ref(operation),

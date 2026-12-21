@@ -199,7 +199,18 @@ impl GmmkDevice {
         })
     }
 
+    /// Only restricts an existing submission. This cannot initiate I/O.
+    pub fn restrict_to_shared_solid(
+        &self,
+        expected: crate::solid::SharedSolid,
+    ) -> Result<(), String> {
+        self.journal
+            .restrict_solid(expected)
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn send_query(&self, payload: &[u8; 64]) -> Result<(), GmmkError> {
+        self.journal.begin_query()?;
         if !matches!(payload[0], 0x85 | 0xf0 | 0x80 | 0xae) {
             return Err(GmmkError::Coordination("Unexpected query".into()));
         }

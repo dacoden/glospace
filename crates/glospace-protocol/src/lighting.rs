@@ -689,9 +689,7 @@ impl GmmkDevice {
         blue: u8,
         brightness: u8,
     ) -> Result<(), GmmkError> {
-        self.send_feature(&prepare_solid_lighting_payload(
-            7, red, green, blue, brightness,
-        )?)
+        self.send_feature(crate::solid::SharedSolid::new([red, green, blue], brightness)?.payload())
     }
 
     pub fn set_side_lighting(

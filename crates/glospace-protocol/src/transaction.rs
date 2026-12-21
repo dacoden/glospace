@@ -94,6 +94,10 @@ fn path(home: &Path) -> PathBuf {
 }
 
 fn load(file: &Path) -> Result<Option<Record>, GmmkError> {
+    load_state(file).map(|(record, _)| record)
+}
+
+fn load_state(file: &Path) -> Result<(Option<Record>, bool), GmmkError> {
     let established = match fs::symlink_metadata(file.with_extension("initialized")) {
         Ok(meta) if meta.is_file() && meta.len() == 0 => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -110,7 +114,7 @@ fn load(file: &Path) -> Result<Option<Record>, GmmkError> {
                     "Missing established transaction record. Stop without retry.",
                 ));
             }
-            return Ok(None);
+            return Ok((None, false));
         }
         Ok(meta) if meta.is_file() && meta.len() <= 4096 => (),
         _ => {
@@ -135,13 +139,13 @@ fn load(file: &Path) -> Result<Option<Record>, GmmkError> {
     {
         return Err(error("Incompatible keyboard transaction record. Stop."));
     }
-    Ok(Some(record))
+    Ok((Some(record), established))
 }
 
-fn admit(file: &Path) -> Result<Option<Record>, GmmkError> {
-    let record = load(file)?;
-    match record.map(|r| r.phase) {
-        None | Some(Phase::Prepared | Phase::Completed) => Ok(record),
+fn admit(file: &Path) -> Result<(Option<Record>, bool), GmmkError> {
+    let state = load_state(file)?;
+    match state.0.map(|r| r.phase) {
+        None | Some(Phase::Prepared | Phase::Completed) => Ok(state),
         _ => Err(error(STOP)),
     }
 }
@@ -189,7 +193,10 @@ pub(crate) struct Journal {
     target: Cell<Option<Target>>,
     record: Cell<Option<Record>>,
     durable: Cell<Option<Record>>,
+    marker_required: Cell<bool>,
     poisoned: Cell<bool>,
+    last_selector: Cell<Option<Target>>,
+    solid: Cell<Option<crate::solid::SharedSolid>>,
     _domain: ProcessLock,
     state_lock: Option<File>,
 }
@@ -243,7 +250,7 @@ impl Journal {
             Err(e) if !writable && e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(error(e)),
         };
-        let durable = Cell::new(admit(&file)?);
+        let (durable, established) = admit(&file)?;
         Ok(Self {
             file,
             device: tag(identity),
@@ -252,9 +259,12 @@ impl Journal {
             target: Cell::new(None),
             record: Cell::new(None),
             poisoned: Cell::new(false),
+            last_selector: Cell::new(None),
+            solid: Cell::new(None),
             _domain: lock,
             state_lock,
-            durable,
+            durable: Cell::new(durable),
+            marker_required: Cell::new(established),
         })
     }
 
@@ -279,7 +289,13 @@ impl Journal {
         } else if !matches!(directory, Err(e) if e.kind() == io::ErrorKind::NotFound) {
             return Err(GmmkError::DeviceBusy);
         }
-        if load(&self.file)? != self.durable.get() {
+        let (record, established) = load_state(&self.file)?;
+        if self.marker_required.get() && !established {
+            return Err(error(
+                "Lost transaction history marker. Preserve state and stop.",
+            ));
+        }
+        if record != self.durable.get() {
             return Err(error("Keyboard transaction record changed. Stop."));
         }
         Ok(())
@@ -303,8 +319,54 @@ impl Journal {
         Ok(())
     }
 
+    pub fn begin_query(&self) -> Result<(), GmmkError> {
+        self.last_selector.set(None);
+        if self.solid.get().is_some() {
+            self.poison();
+            return Err(error(
+                "No follow-up query during a shared Solid transaction",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Narrow an already admitted action after its existing context check.
+    /// No new scope, journal format, credential or grant of write access.
+    pub fn restrict_solid(&self, solid: crate::solid::SharedSolid) -> Result<(), GmmkError> {
+        self.healthy()?;
+        if self.record.get().is_some()
+            || self.solid.get().is_some()
+            || !matches!(self.target.get(), Some(Target::Pair(..)))
+            || self.target.get() != self.last_selector.take()
+        {
+            self.poison();
+            return Err(error(
+                "Shared Solid requires the checked active pair before submission",
+            ));
+        }
+        self.solid.set(Some(solid));
+        Ok(())
+    }
+
     pub fn before_send(&self, payload: &[u8]) -> Result<(), GmmkError> {
         self.healthy()?;
+        self.last_selector.set(None);
+        if let Some(expected) = self.solid.get() {
+            if self.record.get().is_some() || payload != expected.payload() {
+                self.poison();
+                return Err(error("Unexpected or repeated shared Solid report"));
+            }
+        }
+        // Never allow a caught failure in first-send preparation to skip
+        // Submitting, or a nested send before the first transfer returned.
+        if self
+            .record
+            .get()
+            .is_some_and(|r| r.phase != Phase::Submitted)
+        {
+            self.poison();
+            return Err(error("Invalid transaction phase for another report"));
+        }
         let target = self
             .target
             .get()
@@ -341,6 +403,7 @@ impl Journal {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
                 Err(e) => return Err(error(e)),
             }
+            self.marker_required.set(true);
             held.sync_all().map_err(error)?;
             self.transition(r, Phase::Submitting)?;
         }
@@ -355,10 +418,12 @@ impl Journal {
     }
 
     pub fn capture_selector(&self, response: &[u8]) {
+        let pair = crate::GmmkDevice::parse_profile_response(response).ok();
+        self.last_selector
+            .set(pair.map(|(p, l)| Target::Pair(p, l)));
         if let Some(mut r) = self.record.get() {
             if let Target::Switch(p, l) = r.target {
-                r.selector_matched =
-                    crate::GmmkDevice::parse_profile_response(response).ok() == Some((p, l));
+                r.selector_matched = pair == Some((p, l));
                 self.record.set(Some(r));
             }
         }
@@ -374,7 +439,11 @@ impl Journal {
         action: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         self.healthy().map_err(|e| e.to_string())?;
-        if !self.writable || !target.valid() || self.target.get().is_some() {
+        if !self.writable
+            || !target.valid()
+            || self.target.get().is_some()
+            || self.solid.get().is_some()
+        {
             return Err("Invalid, nested or observation-only submission".into());
         }
         self.target.set(Some(target));
@@ -746,5 +815,134 @@ mod tests {
         r.phase = Phase::Completed;
         store(&j.file, r).unwrap();
         assert!(admit(&j.file).is_ok());
+    }
+
+    fn observed(j: &Journal, p: u8, l: u8) {
+        j.begin_query().unwrap();
+        let mut reply = [0; 65];
+        reply[..4].copy_from_slice(&[0, 0x85, p, l]);
+        j.capture_selector(&reply);
+    }
+
+    fn solid() -> crate::solid::SharedSolid {
+        crate::solid::SharedSolid::new([1, 2, 3], 40).unwrap()
+    }
+
+    #[test]
+    fn exact_solid_requires_a_current_selector_and_cannot_substitute_any_byte() {
+        for wrong in 0..5 {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            assert!(j
+                .run(Target::Pair(0, 0), || {
+                    match wrong {
+                        0 => observed(&j, 1, 0),
+                        1 => observed(&j, 0, 1),
+                        2 => {
+                            observed(&j, 0, 0);
+                            j.begin_query().unwrap()
+                        }
+                        3 => j.capture_selector(&[0, 0x85, 0, 0]),
+                        _ => {}
+                    }
+                    j.restrict_solid(solid()).map_err(|e| e.to_string())
+                })
+                .is_err());
+            assert!(!j.file.exists());
+        }
+        for i in 0..64 {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            observed(&j, 1, 2);
+            let mut other = *solid().payload();
+            other[i] ^= 1;
+            assert!(j
+                .run(Target::Pair(1, 2), || {
+                    j.restrict_solid(solid()).unwrap();
+                    j.before_send(&other).map_err(|e| e.to_string())
+                })
+                .is_err());
+            assert!(!j.file.exists());
+        }
+    }
+
+    #[test]
+    fn one_report_ceiling_survives_accidentally_swallowed_errors() {
+        for follow in [None, Some(0), Some(7), Some(8), Some(0x51)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let result = j.run(Target::Pair(0, 1), || {
+                observed(&j, 0, 1);
+                j.restrict_solid(solid()).unwrap();
+                j.before_send(solid().payload()).unwrap();
+                j.after_send().unwrap();
+                if let Some(cmd) = follow {
+                    if cmd == 0 {
+                        assert!(j.begin_query().is_err());
+                    } else {
+                        let mut next = *solid().payload();
+                        next[0] = cmd;
+                        assert!(j.before_send(&next).is_err());
+                    }
+                }
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), follow.is_none());
+            assert!(j.run(Target::Pair(0, 1), || send(&j, 7)).is_err());
+            let expected = if follow.is_some() {
+                Phase::Ambiguous
+            } else {
+                Phase::Completed
+            };
+            assert_eq!(load(&j.file).unwrap().unwrap().phase, expected);
+            drop(j);
+            // Inspect admission independently of transient lock contention with
+            // concurrently spawning child fixtures.
+            assert_eq!(admit(&path(tmp.path())).is_err(), follow.is_some());
+        }
+    }
+
+    #[test]
+    fn loss_of_witness_during_submission_stops_checks_and_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        assert!(j
+            .run(Target::Pair(0, 0), || {
+                send(&j, 7)?;
+                fs::remove_file(j.file.with_extension("initialized")).unwrap();
+                assert!(j.healthy().is_err());
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(load(&j.file).unwrap().unwrap().phase, Phase::Submitted);
+        drop(j);
+        assert!(client(tmp.path(), false).is_err());
+    }
+
+    #[test]
+    fn inability_to_advance_prepared_never_allows_an_unjournaled_followup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        assert!(j
+            .run(Target::Pair(0, 0), || {
+                // Cut between the durable intent and the first allowed transfer.
+                j.transition(
+                    Record {
+                        version: 1,
+                        device: j.device,
+                        connection: j.connection,
+                        target: Target::Pair(0, 0),
+                        first_command: 7,
+                        phase: Phase::Prepared,
+                        selector_matched: false,
+                    },
+                    Phase::Prepared,
+                )
+                .unwrap();
+                assert!(j.before_send(solid().payload()).is_err());
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(load(&j.file).unwrap().unwrap().phase, Phase::Prepared);
     }
 }

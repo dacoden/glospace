@@ -298,7 +298,11 @@ fn standalone_on_device<F: FnMut(u8, u8)>(
             Target::Pair(p, l)
         }
     };
+    let solid = crate::planner::shared_solid(std::slice::from_ref(op))?;
     device.submit(target, || {
+        if let Some(expected) = solid {
+            device.restrict_to_shared_solid(expected)?;
+        }
         let message = execute_on_device(device, op, callback)?;
         if let Target::Switch(p, l) = target {
             let response = device.get_profile().map_err(|e| e.to_string())?;
