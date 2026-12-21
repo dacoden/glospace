@@ -63,7 +63,30 @@ fn unique_target<'a>(
     Ok(candidate)
 }
 
+// The product string and the layout used by the editor are not USB evidence.
+fn configuration_interface(vid: u16, pid: u16, interface: i32, page: u16, usage: u16) -> bool {
+    (vid, pid, interface, page, usage)
+        == (
+            VENDOR_ID,
+            PRODUCT_ID,
+            TARGET_INTERFACE,
+            TARGET_USAGE_PAGE,
+            TARGET_USAGE,
+        )
+}
+
+fn observable(info: &DeviceInfo) -> bool {
+    configuration_interface(
+        info.vendor_id(),
+        info.product_id(),
+        info.interface_number(),
+        info.usage_page(),
+        info.usage(),
+    )
+}
+
 pub struct GmmkDevice {
+    pub(crate) versions: crate::firmware::SessionVersions,
     pub(crate) device: HidDevice,
     pub(crate) visualization_device: Option<HidDevice>,
     path: String,
@@ -75,13 +98,7 @@ pub struct GmmkDevice {
 impl GmmkDevice {
     pub fn supported_devices(api: &HidApi) -> Vec<SupportedDevice> {
         api.device_list()
-            .filter(|device| {
-                device.vendor_id() == VENDOR_ID
-                    && device.product_id() == PRODUCT_ID
-                    && device.interface_number() == TARGET_INTERFACE
-                    && device.usage_page() == TARGET_USAGE_PAGE
-                    && device.usage() == TARGET_USAGE
-            })
+            .filter(|device| observable(device))
             .map(|device| {
                 let path = device.path().to_string_lossy().into_owned();
                 let identity = stable_device_identity(&path, device.serial_number());
@@ -126,12 +143,7 @@ impl GmmkDevice {
             .device_list()
             .find(|device| device.path() == requested.as_c_str())
             .ok_or_else(|| GmmkError::InvalidDevicePath(path.to_owned()))?;
-        if target.vendor_id() != VENDOR_ID
-            || target.product_id() != PRODUCT_ID
-            || target.interface_number() != TARGET_INTERFACE
-            || target.usage_page() != TARGET_USAGE_PAGE
-            || target.usage() != TARGET_USAGE
-        {
+        if !observable(target) {
             return Err(GmmkError::InvalidDevicePath(path.to_owned()));
         }
 
@@ -156,6 +168,7 @@ impl GmmkDevice {
         };
         check_instance(path, &link, &generation)?;
         Ok(Self {
+            versions: Default::default(),
             device,
             visualization_device,
             path: path.to_owned(),
@@ -165,7 +178,7 @@ impl GmmkDevice {
         })
     }
 
-    fn check_connection(&self) -> Result<(), GmmkError> {
+    pub(crate) fn check_connection(&self) -> Result<(), GmmkError> {
         self.journal.healthy()?;
         let link = sysfs_device_link(&self.path)
             .ok_or_else(|| GmmkError::InvalidDevicePath(self.path.clone()))?;
@@ -312,6 +325,21 @@ pub(crate) fn input_device<'a>(api: &'a HidApi, target: &DeviceInfo) -> Option<&
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn model_match_alone_is_not_observable() {
+        let matches = |v, p, i, page, usage| configuration_interface(v, p, i, page, usage);
+        assert!(matches(0x342d, 0xe3f0, 2, 0xffff, 2));
+        for (v, p, i, page, u) in [
+            (0, 0xe3f0, 2, 0xffff, 2),
+            (0x342d, 0xe3f4, 2, 0xffff, 2),
+            (0x342d, 0xe3f0, 1, 0xffff, 2),
+            (0x342d, 0xe3f0, 2, 1, 2),
+            (0x342d, 0xe3f0, 2, 0xffff, 1),
+        ] {
+            assert!(!matches(v, p, i, page, u));
+        }
+    }
 
     #[test]
     fn maintenance_requires_one_unambiguous_endpoint() {

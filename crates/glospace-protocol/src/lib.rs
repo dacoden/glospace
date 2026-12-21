@@ -36,7 +36,7 @@ pub use constants::*;
 pub use coordination::{runtime_directory, ProcessLock};
 pub use error::GmmkError;
 pub use events::{parse_profile_event, supervised, ProfileEvents};
-pub use firmware::FirmwareVersions;
+pub use firmware::{FirmwareVersions, VersionEvidence};
 pub use lighting::{
     solid_lighting_fields, BaseBrightness, BreathingPreview, BuiltinPreview, PaletteEffect,
     PatternEffect, PatternPreview, PerKeyLighting, ReactiveEffect, ReactivePreview, WaveEffect,
