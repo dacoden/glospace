@@ -8,7 +8,7 @@ The first release targets local editing and observation on the [wired ISO model]
 
 Prioritize **one shared Solid base change that retains existing overrides**. A base edit can affect both strips and the badge. Existing overrides can mask its appearance. A different Solid workflow also clears modes. The latter is excluded. One outbound setter can still schedule storage work across the 14 logical groups that hold lighting, selectors and other settings.
 
-Before considering a writer, establish all of the following.
+See the [shared Solid contract and fault cases](SHARED-SOLID.md) for what is implemented offline. Before considering a writer, establish all of the following.
 
 1. Bind an unambiguous supported variant and reported revision to the active connection and context. Seek existing public model evidence or a redacted revision record. Reported versions alone cannot authenticate a build.
 2. Establish when a subsequent command is safe. Seek a documented readiness condition or a pre-existing, revision-attributable trace that relates a status to retirement. A successful host transfer, pacing delay or selector notification alone is insufficient.
