@@ -38,6 +38,9 @@ pub enum VersionEvidence {
 impl From<FirmwareVersions> for VersionEvidence {
     fn from(v: FirmwareVersions) -> Self {
         match (v.keyboard, v.radio, v.led) {
+            // Zero can echo the request itself. In particular the LED
+            // bridge can report a zero word on failure.
+            (0, _, _) | (_, 0, _) | (_, _, 0) => Self::Incomplete,
             (0x103, 0x100, 0x100) => Self::Earlier,
             (0x103, 0x200, 0x101) => Self::SupportPackageMatch,
             _ => Self::Other(v),
@@ -134,7 +137,7 @@ mod tests {
         })
     }
 
-    const CURRENT_LABELS: [u16; 3] = [0x103, 0x200, 0x101];
+    const PACKAGE_LABELS: [u16; 3] = [0x103, 0x200, 0x101];
 
     #[test]
     fn only_a_complete_consistent_session_can_match() {
@@ -143,21 +146,34 @@ mod tests {
         replies(&s, [0x103, 0x100, 0x100], |_, _| {}).unwrap();
         assert_eq!(s.evidence.get(), Earlier);
         for _ in 0..2 {
-            replies(&s, CURRENT_LABELS, |_, _| {}).unwrap();
+            replies(&s, PACKAGE_LABELS, |_, _| {}).unwrap();
             assert_eq!(s.evidence.get(), Inconsistent);
         }
         let replacement = SessionVersions::default();
         assert_eq!(replacement.evidence.get(), Unobserved);
         for _ in 0..2 {
-            replies(&replacement, CURRENT_LABELS, |_, _| {}).unwrap();
+            replies(&replacement, PACKAGE_LABELS, |_, _| {}).unwrap();
             assert_eq!(replacement.evidence.get(), SupportPackageMatch);
         }
         for i in 0..3 {
             let s = SessionVersions::default();
-            let mut changed = CURRENT_LABELS;
+            let mut changed = PACKAGE_LABELS;
             changed[i] = 0xffff;
             let v = replies(&s, changed, |_, _| {}).unwrap();
             assert_eq!(s.evidence.get(), Other(v));
+        }
+    }
+
+    #[test]
+    fn zero_version_echoes_are_missing_evidence_even_in_full_frames() {
+        for component in 0..3 {
+            let session = SessionVersions::default();
+            let mut labels = PACKAGE_LABELS;
+            labels[component] = 0;
+            replies(&session, labels, |_, _| {}).unwrap();
+            assert_eq!(session.evidence.get(), Incomplete);
+            replies(&session, PACKAGE_LABELS, |_, _| {}).unwrap();
+            assert_eq!(session.evidence.get(), Incomplete);
         }
     }
 
@@ -166,8 +182,8 @@ mod tests {
         for component in 0..3 {
             for failure in 0..4 {
                 let s = SessionVersions::default();
-                replies(&s, CURRENT_LABELS, |_, _| {}).unwrap();
-                let result = replies(&s, CURRENT_LABELS, |i, r| {
+                replies(&s, PACKAGE_LABELS, |_, _| {}).unwrap();
+                let result = replies(&s, PACKAGE_LABELS, |i, r| {
                     if i == component {
                         match failure {
                             0 => r[0] = 1,
@@ -179,12 +195,12 @@ mod tests {
                 });
                 assert_eq!(result.is_ok(), failure == 3);
                 assert_eq!(s.evidence.get(), Incomplete);
-                replies(&s, CURRENT_LABELS, |_, _| {}).unwrap();
+                replies(&s, PACKAGE_LABELS, |_, _| {}).unwrap();
                 assert_eq!(s.evidence.get(), Incomplete);
             }
         }
         let s = SessionVersions::default();
-        replies(&s, CURRENT_LABELS, |_, _| {}).unwrap();
+        replies(&s, PACKAGE_LABELS, |_, _| {}).unwrap();
         assert!(s.read(|_| Err(GmmkError::InterfaceNotFound)).is_err());
         assert_eq!(s.evidence.get(), Incomplete);
     }
