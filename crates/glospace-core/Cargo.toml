@@ -1,0 +1,22 @@
+[package]
+name = "glospace-core"
+version = "0.1.0-alpha.1"
+license = "MPL-2.0"
+edition = "2021"
+description = "Shared non-UI settings and hardware backend for GloSpace"
+
+[features]
+default = ["firmware-check"]
+firmware-check = ["dep:reqwest", "dep:ring", "dep:libc"]
+
+[dependencies]
+glospace-protocol = { path = "../glospace-protocol" }
+hidapi = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true, optional = true }
+tempfile = "3"
+ring = { version = "0.17", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }

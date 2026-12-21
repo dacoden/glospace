@@ -1,0 +1,26 @@
+GloSpace
+Copyright (c) 2026 dacoden
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+This notice covers the original GloSpace materials in this distribution,
+including documentation, interface illustrations, tests, synthetic
+fixtures and files whose format does not accommodate a header. See
+LICENSE for the complete terms. The model notice in Exhibit B has
+not been applied to GloSpace.
+
+Third-party rights remain with their respective holders. Dependency
+metadata, marks, protocol identifiers and upstream works are not
+relicensed here. Cargo obtains dependencies separately. Preserve their
+respective licenses and notices when redistributing them.
+
+Interface illustrations show egui rendering with its default fonts.
+Hack includes work by the Source Foundry Authors and contributors,
+DejaVu and Bitstream Vera. Noto Emoji uses the SIL Open Font License.
+Ubuntu Light uses the Ubuntu Font Licence. The emoji icon font credits
+John Slegers. No font software is included. See docs/SOURCE-NOTES.md.
+
+Glorious and GMMK identify the target product. This is an independent,
+unofficial project. No affiliation, sponsorship or endorsement is implied.

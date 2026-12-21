@@ -1,0 +1,16 @@
+[package]
+name = "glospace-cli"
+version = "0.1.0-alpha.1"
+license = "MPL-2.0"
+edition = "2021"
+
+[dependencies]
+glospace-core = { path = "../glospace-core" }
+glospace-protocol = { path = "../glospace-protocol" }
+clap = { workspace = true }
+hidapi = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

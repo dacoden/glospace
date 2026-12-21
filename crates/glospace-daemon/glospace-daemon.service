@@ -1,0 +1,24 @@
+# Copyright (c) 2026 dacoden
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=GloSpace keyboard profile observer
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/glospace-daemon
+Restart=on-failure
+RestartSec=5
+Environment=XDG_RUNTIME_DIR=%t
+RuntimeDirectory=glospace
+RuntimeDirectoryMode=0700
+# Other GloSpace processes may still hold these lock inodes when this unit stops.
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t/glospace
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

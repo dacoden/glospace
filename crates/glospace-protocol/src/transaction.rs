@@ -1,0 +1,750 @@
+// Copyright (c) 2026 dacoden
+// SPDX-License-Identifier: MPL-2.0
+//! One durable admission record for the supported model. A USB location is
+//! not a serial number. Moving a serial-less board must not escape a stop.
+use crate::{GmmkError, ProcessLock};
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+const DOMAIN: &str = "glospace-342d-e3f0-transaction";
+const STOP: &str = "Interrupted or uncertain keyboard transaction. Stop without retry. Run glospace-cli transaction-status and follow the recovery guide.";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Target {
+    Pair(u8, u8),
+    Profile(u8),
+    Switch(u8, u8),
+    Calibration,
+    Visualization,
+    Reset,
+}
+
+impl Target {
+    fn valid(self) -> bool {
+        match self {
+            Self::Pair(p, l) | Self::Switch(p, l) => p < 3 && l < 3,
+            Self::Profile(p) => p < 3,
+            _ => true,
+        }
+    }
+
+    fn permits_command(self, command: u8) -> bool {
+        matches!(
+            (self, command),
+            (Self::Switch(..), 5)
+                | (Self::Pair(..) | Self::Profile(_), 4)
+                | (Self::Pair(..), 0x1a | 7 | 8 | 0x0c | 0x51 | 0x11 | 0x1d)
+                | (Self::Calibration, 0x1c | 0x1e)
+                | (Self::Visualization, 0x1b)
+                | (Self::Reset, 2)
+        )
+    }
+
+    fn accepts(self, payload: &[u8]) -> bool {
+        if payload.len() != 64 || !self.permits_command(payload[0]) {
+            return false;
+        }
+        match (self, payload[0]) {
+            (Self::Switch(p, l), 5) => payload[1..3] == [p, l],
+            (Self::Pair(p, _) | Self::Profile(p), 4) => payload[1] == p && payload[2] <= 2,
+            (Self::Pair(p, l), 0x1a) => payload[1] == (l << 4 | p),
+            _ => true, // Other permitted commands have no selector operands.
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+enum Phase {
+    Prepared,   // no mutating call permitted yet
+    Submitting, // durable before the first potentially mutating call
+    Submitted,  // at least one successful host submission, sequence still open
+    Ambiguous,
+    Completed, // all host steps including required checks returned successfully
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u8,
+    device: u64,
+    connection: u64,
+    target: Target,
+    first_command: u8,
+    phase: Phase,
+    selector_matched: bool,
+}
+
+fn home() -> Result<PathBuf, GmmkError> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| error("Missing absolute HOME for keyboard safety state"))
+}
+
+fn error(e: impl std::fmt::Display) -> GmmkError {
+    GmmkError::Coordination(e.to_string())
+}
+
+fn path(home: &Path) -> PathBuf {
+    home.join(".local/state/glospace/342d-e3f0.json")
+}
+
+fn load(file: &Path) -> Result<Option<Record>, GmmkError> {
+    let established = match fs::symlink_metadata(file.with_extension("initialized")) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        _ => {
+            return Err(error(
+                "Invalid transaction history marker. Preserve state and stop.",
+            ))
+        }
+    };
+    match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if established {
+                return Err(error(
+                    "Missing established transaction record. Stop without retry.",
+                ));
+            }
+            return Ok(None);
+        }
+        Ok(meta) if meta.is_file() && meta.len() <= 4096 => (),
+        _ => {
+            return Err(error(
+                "Cannot trust transaction record. Preserve it and stop.",
+            ))
+        }
+    }
+    let record: Record = serde_json::from_slice(&fs::read(file).map_err(error)?)
+        .map_err(|_| error("Invalid transaction record. Preserve it and stop."))?;
+    let switch = matches!(record.target, Target::Switch(..));
+    if record.version != 1
+        || !record.target.valid()
+        || !record.target.permits_command(record.first_command)
+        || (record.selector_matched
+            && (!switch
+                || matches!(
+                    record.phase,
+                    Phase::Prepared | Phase::Submitting | Phase::Submitted
+                )))
+        || (switch && record.phase == Phase::Completed && !record.selector_matched)
+    {
+        return Err(error("Incompatible keyboard transaction record. Stop."));
+    }
+    Ok(Some(record))
+}
+
+fn admit(file: &Path) -> Result<Option<Record>, GmmkError> {
+    let record = load(file)?;
+    match record.map(|r| r.phase) {
+        None | Some(Phase::Prepared | Phase::Completed) => Ok(record),
+        _ => Err(error(STOP)),
+    }
+}
+
+/// Offline summary only. Never opens HID or changes a record.
+pub fn transaction_status() -> Result<String, GmmkError> {
+    let Some(r) = load(&path(&home()?))? else {
+        return Ok("No recorded transaction. Hardware state unknown.".into());
+    };
+    let detail = match r.phase {
+        Phase::Prepared => "No submission started.",
+        Phase::Completed if r.selector_matched => "Host sequence completed. Selector response matched. Hardware persistence and local save unverified.",
+        Phase::Completed => {
+            "Host sequence completed. Hardware persistence and local save unverified."
+        }
+        _ => "In progress or quarantined. Do not retry or remove the record.",
+    };
+    Ok(format!(
+        "342d:e3f0 · {:?} · {:?} (zero-based) · first command {:02x}. {detail}",
+        r.phase, r.target, r.first_command
+    ))
+}
+
+fn store(file: &Path, record: Record) -> io::Result<()> {
+    let dir = file.parent().unwrap();
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(&serde_json::to_vec(&record)?)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(file).map_err(|e| e.error)?;
+    File::open(dir)?.sync_all()
+}
+
+// Diagnostic correlation only. Admission never depends on hash equality.
+fn tag(value: &str) -> u64 {
+    value.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    })
+}
+
+pub(crate) struct Journal {
+    file: PathBuf,
+    device: u64,
+    connection: u64,
+    writable: bool,
+    target: Cell<Option<Target>>,
+    record: Cell<Option<Record>>,
+    durable: Cell<Option<Record>>,
+    poisoned: Cell<bool>,
+    _domain: ProcessLock,
+    state_lock: Option<File>,
+}
+
+impl Journal {
+    pub fn open(identity: &str, generation: &Path, manual: bool) -> Result<Self, GmmkError> {
+        let lock = if manual {
+            ProcessLock::acquire_manual_transaction(DOMAIN)?
+        } else {
+            ProcessLock::acquire(DOMAIN)?
+        };
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(error)?;
+        Self::new(
+            &home()?,
+            identity,
+            &format!("{boot}{}", generation.display()),
+            manual,
+            lock,
+        )
+    }
+
+    fn new(
+        home: &Path,
+        identity: &str,
+        connection: &str,
+        writable: bool,
+        lock: ProcessLock,
+    ) -> Result<Self, GmmkError> {
+        let file = path(home);
+        let dir = file.parent().unwrap();
+        // Keep a second stable lock independent of the runtime directory.
+        // The systemd observer has read-only HOME and cannot create it.
+        if writable {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(error)?;
+        }
+        let state_lock = match File::open(dir) {
+            Ok(f) => {
+                if !fs::symlink_metadata(dir).map_err(error)?.is_dir() {
+                    return Err(error("Unsafe keyboard state directory"));
+                }
+                f.try_lock().map_err(|e| match e {
+                    fs::TryLockError::WouldBlock => GmmkError::DeviceBusy,
+                    fs::TryLockError::Error(e) => error(e),
+                })?;
+                Some(f)
+            }
+            Err(e) if !writable && e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(error(e)),
+        };
+        let durable = Cell::new(admit(&file)?);
+        Ok(Self {
+            file,
+            device: tag(identity),
+            connection: tag(connection),
+            writable,
+            target: Cell::new(None),
+            record: Cell::new(None),
+            poisoned: Cell::new(false),
+            _domain: lock,
+            state_lock,
+            durable,
+        })
+    }
+
+    pub fn healthy(&self) -> Result<(), GmmkError> {
+        if self.poisoned.get() {
+            return Err(error(STOP));
+        }
+        self.check_state().inspect_err(|_| self.poison())
+    }
+
+    // The lock is on an inode. A replacement at the same path may belong
+    // to another client. Compare with the last durable state, independent
+    // of in-memory selector observations.
+    fn check_state(&self) -> Result<(), GmmkError> {
+        let directory = fs::symlink_metadata(self.file.parent().unwrap());
+        if let Some(held) = &self.state_lock {
+            let old = held.metadata().map_err(error)?;
+            let current = directory.map_err(error)?;
+            if (old.dev(), old.ino()) != (current.dev(), current.ino()) {
+                return Err(error("Keyboard state directory changed. Stop."));
+            }
+        } else if !matches!(directory, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Err(GmmkError::DeviceBusy);
+        }
+        if load(&self.file)? != self.durable.get() {
+            return Err(error("Keyboard transaction record changed. Stop."));
+        }
+        Ok(())
+    }
+
+    fn transition(&self, mut record: Record, phase: Phase) -> Result<(), GmmkError> {
+        self.check_state().inspect_err(|_| self.poison())?;
+        record.phase = phase;
+        store(&self.file, record)
+            .inspect_err(|_| self.poison())
+            .map_err(error)?;
+        self.durable.set(Some(record));
+        self.record.set(Some(record));
+        Ok(())
+    }
+
+    pub fn check_actuation(&self, p: u8, l: u8) -> Result<(), GmmkError> {
+        if self.target.get() != Some(Target::Pair(p, l)) {
+            return Err(error("Travel target differs from captured context"));
+        }
+        Ok(())
+    }
+
+    pub fn before_send(&self, payload: &[u8]) -> Result<(), GmmkError> {
+        self.healthy()?;
+        let target = self
+            .target
+            .get()
+            .filter(|t| t.accepts(payload))
+            .ok_or_else(|| error("Command outside an authorized submission"))?;
+        if self.record.get().is_none() {
+            let directory = self.file.parent().unwrap();
+            let held = self
+                .state_lock
+                .as_ref()
+                .ok_or_else(|| error("Missing state lease"))?;
+            // Also cover a previous process killed during directory creation.
+            for parent in directory.ancestors().skip(1).take(3) {
+                File::open(parent)
+                    .and_then(|f| f.sync_all())
+                    .map_err(error)?;
+            }
+            let r = Record {
+                version: 1,
+                device: self.device,
+                connection: self.connection,
+                target,
+                first_command: payload[0],
+                phase: Phase::Prepared,
+                selector_matched: false,
+            };
+            self.transition(r, Phase::Prepared)?;
+            // A missing file used to look like a first run. Install the
+            // witness only once Prepared is durable, before any submission.
+            // Legacy records without it remain readable.
+            let marker = self.file.with_extension("initialized");
+            match File::create_new(marker) {
+                Ok(f) => f.sync_all().map_err(error)?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(error(e)),
+            }
+            held.sync_all().map_err(error)?;
+            self.transition(r, Phase::Submitting)?;
+        }
+        Ok(())
+    }
+
+    pub fn after_send(&self) -> Result<(), GmmkError> {
+        if let Some(record) = self.record.get().filter(|r| r.phase == Phase::Submitting) {
+            self.transition(record, Phase::Submitted)?;
+        }
+        Ok(())
+    }
+
+    pub fn capture_selector(&self, response: &[u8]) {
+        if let Some(mut r) = self.record.get() {
+            if let Target::Switch(p, l) = r.target {
+                r.selector_matched =
+                    crate::GmmkDevice::parse_profile_response(response).ok() == Some((p, l));
+                self.record.set(Some(r));
+            }
+        }
+    }
+
+    pub fn poison(&self) {
+        self.poisoned.set(true);
+    }
+
+    pub fn run<T>(
+        &self,
+        target: Target,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.healthy().map_err(|e| e.to_string())?;
+        if !self.writable || !target.valid() || self.target.get().is_some() {
+            return Err("Invalid, nested or observation-only submission".into());
+        }
+        self.target.set(Some(target));
+        // Poison on unwind even if the caller catches the panic and retains the handle.
+        struct Guard<'a>(&'a Journal);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                if self.0.target.take().is_some() {
+                    self.0.poison();
+                }
+            }
+        }
+        let _guard = Guard(self);
+        let result = action();
+        self.target.set(None);
+        let Some(record) = self.record.take() else {
+            return result.and(Err("No mutating command submitted".into()));
+        };
+        if record.phase == Phase::Prepared {
+            return result.and(Err("Submission intent could not be made durable".into()));
+        }
+        if result.is_err()
+            || self.poisoned.get()
+            || record.phase != Phase::Submitted
+            || (matches!(record.target, Target::Switch(..)) && !record.selector_matched)
+        {
+            self.poison();
+            let _ = self.transition(record, Phase::Ambiguous);
+            return Err(format!("{} {STOP}", result.err().unwrap_or_default()));
+        }
+        self.transition(record, Phase::Completed).map_err(|e| {
+            self.poison();
+            format!(
+                "Host commands submitted. Cannot finalize transaction. {e}. Stop without retry."
+            )
+        })?;
+        self.record.set(None);
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn client(home: &Path, manual: bool) -> Result<Journal, GmmkError> {
+        let lock = ProcessLock::acquire_file(&home.join("lease"))?;
+        Journal::new(home, "fixture", "generation-2", manual, lock)
+    }
+
+    fn send(j: &Journal, command: u8) -> Result<(), String> {
+        let mut payload = [0; 64];
+        payload[0] = command;
+        j.before_send(&payload).map_err(|e| e.to_string())?;
+        j.after_send().map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn client_process() {
+        let Some(root) = std::env::var_os("GLOSPACE_OFFLINE_CRASH_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let stage = std::env::var("GLOSPACE_OFFLINE_EXIT").unwrap();
+        if stage == "observer" {
+            assert!(matches!(client(&root, false), Err(GmmkError::DeviceBusy)));
+            return;
+        }
+        let j = client(&root, true).unwrap();
+        j.run(Target::Pair(0, 0), || {
+            if stage == "prepared" {
+                j.transition(
+                    Record {
+                        version: 1,
+                        device: j.device,
+                        connection: j.connection,
+                        target: Target::Pair(0, 0),
+                        first_command: 7,
+                        phase: Phase::Prepared,
+                        selector_matched: false,
+                    },
+                    Phase::Prepared,
+                )
+                .unwrap();
+                std::process::exit(42);
+            }
+            if stage == "preflight" {
+                std::process::exit(42);
+            }
+            let mut payload = [0; 64];
+            payload[0] = 7;
+            j.before_send(&payload).unwrap();
+            assert!(matches!(
+                load(&j.file).unwrap().unwrap().phase,
+                Phase::Submitting
+            ));
+            if stage == "transfer" {
+                std::process::exit(42);
+            }
+            j.after_send().unwrap();
+            if stage == "verification" {
+                std::process::exit(42);
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Model termination after all hardware checks, before local persistence.
+        std::process::exit(42)
+    }
+
+    fn child(root: &Path, stage: &str) -> i32 {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "transaction::tests::client_process"])
+            .env("GLOSPACE_OFFLINE_CRASH_ROOT", root)
+            .env("GLOSPACE_OFFLINE_EXIT", stage)
+            .output()
+            .unwrap()
+            .status
+            .code()
+            .unwrap()
+    }
+
+    #[test]
+    fn process_death_and_competing_observer_obey_the_durable_boundary() {
+        for stage in [
+            "preflight",
+            "prepared",
+            "transfer",
+            "verification",
+            "local_save",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let j = client(root, true).unwrap();
+            assert_eq!(child(root, "observer"), 0);
+            let second = ProcessLock::acquire_file(&root.join("other-runtime")).unwrap();
+            assert!(matches!(
+                Journal::new(root, "fixture", "generation-2", false, second),
+                Err(GmmkError::DeviceBusy)
+            ));
+            drop(j);
+            assert_eq!(child(root, stage), 42);
+            let block = matches!(stage, "transfer" | "verification");
+            assert_eq!(client(root, false).is_err(), block);
+            assert_eq!(client(root, true).is_err(), block);
+            // New runtime lease, boot, port and identity cannot clear an old ambiguity.
+            let lock = ProcessLock::acquire_file(&root.join("other-lease")).unwrap();
+            assert_eq!(
+                Journal::new(root, "changed", "another boot", true, lock).is_err(),
+                block
+            );
+            let phase = load(&path(root)).unwrap().map(|r| r.phase);
+            assert_eq!(
+                phase,
+                match stage {
+                    "preflight" => None,
+                    "prepared" => Some(Phase::Prepared),
+                    "transfer" => Some(Phase::Submitting),
+                    "verification" => Some(Phase::Submitted),
+                    _ => Some(Phase::Completed),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn partial_batches_stop_and_unwind_cannot_reuse_the_handle() {
+        for panic in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                j.run(Target::Pair(1, 2), || {
+                    send(&j, 7)?;
+                    send(&j, 12)?;
+                    if panic {
+                        panic!("interrupted");
+                    }
+                    Err::<(), _>("context changed".into())
+                })
+            }));
+            assert_eq!(outcome.is_err(), panic);
+            assert!(j.healthy().is_err());
+            let record = load(&j.file).unwrap().unwrap();
+            assert_eq!(record.target, Target::Pair(1, 2));
+            assert_eq!(
+                record.phase,
+                if panic {
+                    Phase::Submitted
+                } else {
+                    Phase::Ambiguous
+                }
+            );
+            drop(j);
+            assert!(client(tmp.path(), false).is_err());
+        }
+    }
+
+    #[test]
+    fn maintenance_wrong_target_and_unknown_commands_never_begin_selective_io() {
+        let tmp = tempfile::tempdir().unwrap();
+        let observer = client(tmp.path(), false).unwrap();
+        assert!(observer.run::<()>(Target::Reset, || panic!()).is_err());
+        drop(observer);
+        let j = client(tmp.path(), true).unwrap();
+        assert!(send(&j, 7).is_err());
+        for cmd in [2, 4, 5, 0x13, 0x16, 0x1a, 0x1b, 0x1c, 0x1e, 0xff] {
+            assert!(j.run(Target::Pair(1, 2), || send(&j, cmd)).is_err());
+        }
+        assert!(!j.file.exists());
+        j.run(Target::Pair(1, 2), || {
+            assert!(j.check_actuation(1, 0).is_err());
+            assert!(j.check_actuation(1, 2).is_ok());
+            send(&j, 7)
+        })
+        .unwrap();
+        j.run(Target::Pair(0, 0), || {
+            for cmd in [0x1d, 0x1a, 4, 0x11, 7, 8, 0x0c, 0x51] {
+                send(&j, cmd)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(admit(&j.file).is_ok());
+    }
+
+    #[test]
+    fn inferred_or_mismatched_selector_cannot_complete_switch() {
+        for observed in [None, Some(0), Some(1)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let r = j.run(Target::Switch(0, 0), || {
+                send(&j, 5)?;
+                if let Some(p) = observed {
+                    let mut reply = [0; 65];
+                    reply[1] = 0x85;
+                    reply[2] = p;
+                    j.capture_selector(&reply);
+                }
+                Ok(())
+            });
+            assert_eq!(r.is_ok(), observed == Some(0));
+            assert_eq!(admit(&j.file).is_ok(), observed == Some(0));
+        }
+    }
+
+    #[test]
+    fn replaced_state_never_receives_a_followup_or_completion() {
+        for replace_dir in [false, true] {
+            for more_pages in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let j = client(tmp.path(), true).unwrap();
+                let dir = j.file.parent().unwrap();
+                let mut other = None;
+                let result = j.run(Target::Pair(0, 0), || {
+                    send(&j, 7)?;
+                    let mut r = load(&j.file).unwrap().unwrap();
+                    if replace_dir {
+                        fs::rename(dir, tmp.path().join("old")).unwrap();
+                        fs::create_dir(dir).unwrap();
+                    } else {
+                        r.device += 1;
+                    }
+                    store(&j.file, r).unwrap();
+                    other = Some(r);
+                    if more_pages {
+                        assert!(send(&j, 8).is_err());
+                    }
+                    Ok(())
+                });
+                assert!(result.is_err());
+                assert!(j.healthy().is_err());
+                assert_eq!(
+                    load(&j.file).unwrap().unwrap().device,
+                    other.unwrap().device
+                );
+                assert!(admit(&j.file).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn missing_established_record_blocks_existing_and_new_clients() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        let result = j.run(Target::Pair(0, 0), || {
+            send(&j, 7)?;
+            fs::remove_file(&j.file).unwrap();
+            assert!(send(&j, 8).is_err());
+            Ok(())
+        });
+        assert!(result.is_err());
+        drop(j);
+        assert!(client(tmp.path(), false).is_err());
+        assert!(client(tmp.path(), true).is_err());
+    }
+
+    #[test]
+    fn unavailable_state_after_transfer_preserves_last_unresolved_boundary() {
+        for phase in [Phase::Submitting, Phase::Submitted] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let j = client(root, true).unwrap();
+            let dir = j.file.parent().unwrap();
+            let offline = root.join("offline");
+            let result = j.run(Target::Pair(0, 0), || {
+                let mut payload = [0; 64];
+                payload[0] = 7;
+                j.before_send(&payload).unwrap();
+                if phase == Phase::Submitted {
+                    j.after_send().unwrap();
+                }
+                // Lose access just before recording submission or completion.
+                fs::rename(dir, &offline).unwrap();
+                if phase == Phase::Submitting {
+                    j.after_send().map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert!(j.healthy().is_err());
+            fs::rename(&offline, dir).unwrap();
+            drop(j);
+            assert_eq!(load(&path(root)).unwrap().unwrap().phase, phase);
+            assert!(client(root, false).is_err());
+            assert!(client(root, true).is_err());
+        }
+    }
+
+    #[test]
+    fn missing_durability_malformed_and_future_records_fail_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        let dir = j.file.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        fs::create_dir(&j.file).unwrap(); // force atomic replacement to fail
+        assert!(j.run(Target::Pair(0, 0), || send(&j, 7)).is_err());
+        assert!(j.record.get().is_none());
+        assert!(admit(&j.file).is_err());
+        fs::remove_dir(&j.file).unwrap();
+        fs::write(&j.file, b"{").unwrap();
+        assert!(admit(&j.file).is_err());
+        let mut r = Record {
+            version: 2,
+            device: 0,
+            connection: 0,
+            target: Target::Reset,
+            first_command: 2,
+            phase: Phase::Prepared,
+            selector_matched: false,
+        };
+        store(&j.file, r).unwrap();
+        assert!(admit(&j.file).is_err());
+        r.version = 1;
+        store(&j.file, r).unwrap();
+        assert!(admit(&j.file).is_ok());
+        // Structurally valid JSON cannot turn an inconsistent record into admission.
+        r.phase = Phase::Completed;
+        r.target = Target::Switch(0, 0);
+        for command in [2, 5] {
+            r.first_command = command;
+            store(&j.file, r).unwrap();
+            assert!(admit(&j.file).is_err());
+        }
+        r.selector_matched = true;
+        r.phase = Phase::Prepared;
+        store(&j.file, r).unwrap();
+        assert!(admit(&j.file).is_err());
+        r.phase = Phase::Completed;
+        store(&j.file, r).unwrap();
+        assert!(admit(&j.file).is_ok());
+    }
+}

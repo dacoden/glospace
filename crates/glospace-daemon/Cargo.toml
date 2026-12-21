@@ -1,0 +1,16 @@
+[package]
+name = "glospace-daemon"
+version = "0.1.0-alpha.1"
+license = "MPL-2.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Observation-only profile and layer service for GloSpace"
+
+[dependencies]
+glospace-core = { path = "../glospace-core", default-features = false }
+glospace-protocol = { path = "../glospace-protocol" }
+hidapi = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
