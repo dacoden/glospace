@@ -75,8 +75,34 @@ fn scenes() -> Vec<Scene> {
             ..scene("review-lighting-narrow", Lighting, (560, 510))
         },
         Scene {
+            devices: 2,
+            ..scene("review-overview-two", Overview, (1080, 446))
+        },
+        Scene {
             devices: 3,
-            ..scene("review-overview-several", Overview, (1080, 760))
+            ..scene("review-overview-three", Overview, (1080, 600))
+        },
+        Scene {
+            devices: 4,
+            ..scene("review-overview-four", Overview, (1080, 600))
+        },
+        Scene {
+            devices: 4,
+            theme: Theme::Light,
+            ..scene("review-overview-four-light", Overview, (1080, 600))
+        },
+        Scene {
+            devices: 3,
+            ..scene("review-overview-three-narrow", Overview, (560, 800))
+        },
+        Scene {
+            devices: 4,
+            ..scene("review-overview-four-breakpoint", Overview, (930, 600))
+        },
+        Scene {
+            devices: 3,
+            scale: 1.5,
+            ..scene("review-overview-three-scaled", Overview, (1080, 600))
         },
         Scene {
             clicks: &["W"],
@@ -281,10 +307,32 @@ fn apply_textures(
     delta.clear();
 }
 
+fn paint(
+    primitives: Vec<epaint::ClippedPrimitive>,
+    textures: &HashMap<egui::TextureId, ColorImage>,
+    size: [usize; 2],
+    clear: [u8; 4],
+    scale: f32,
+    path: &Path,
+) {
+    let mut canvas = Canvas {
+        size,
+        rgb: vec![[0, 1, 2].map(|i| f32::from(clear[i])); size[0] * size[1]],
+    };
+    for clipped in primitives {
+        let epaint::Primitive::Mesh(mesh) = clipped.primitive else {
+            panic!("paint callbacks are not used");
+        };
+        canvas.mesh(&mesh, &textures[&mesh.texture_id], clipped.clip_rect, scale);
+    }
+    canvas.write(path);
+}
+
 fn render(scene: &Scene, folder: &Path) {
     let mut app = fixture(scene);
     let ctx = egui::Context::default();
     let mut textures = HashMap::new();
+    let mut drawing: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut labels: HashMap<String, egui::Pos2> = HashMap::new();
     let logical = vec2(scene.size.0 as f32, scene.size.1 as f32);
     let first = 8 + scene.clicks.len() * 5;
@@ -329,23 +377,23 @@ fn render(scene: &Scene, folder: &Path) {
         let size = [logical.x, logical.y].map(|v| (v * scene.scale).round() as usize);
         // Start from the window color, or feathered edges blend with black.
         let clear = ctx.global_style().visuals.panel_fill.to_array();
-        let mut canvas = Canvas {
-            size,
-            rgb: vec![[0, 1, 2].map(|i| f32::from(clear[i])); size[0] * size[1]],
-        };
-        for clipped in ctx.tessellate(output.shapes, output.pixels_per_point) {
-            let epaint::Primitive::Mesh(mesh) = clipped.primitive else {
-                panic!("paint callbacks are not used");
-            };
-            let texture = &textures[&mesh.texture_id];
-            canvas.mesh(&mesh, texture, clipped.clip_rect, scene.scale);
-        }
+        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
         let name = if animated {
             format!("{}-{:02}.ppm", scene.name, n - first)
         } else {
             format!("{}.ppm", scene.name)
         };
-        canvas.write(&folder.join(name));
+        let (path, textures, scale) = (folder.join(name), textures.clone(), scene.scale);
+        // Frames are independent once tessellated. Draw a few at a time.
+        if drawing.len() == 6 {
+            drawing.remove(0).join().unwrap();
+        }
+        drawing.push(std::thread::spawn(move || {
+            paint(primitives, &textures, size, clear, scale, &path);
+        }));
+    }
+    for frame in drawing {
+        frame.join().unwrap();
     }
 }
 

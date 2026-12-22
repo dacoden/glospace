@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- New dark palette, outlined workspaces, a small `alpha` badge, sliders filled in the same color as that badge and full-width device cards with an original ink illustration. The light theme and saved preferences are kept.
+- New dark palette, outlined workspaces, a small `alpha` badge, sliders filled in the same color as that badge and device cards with an original ink illustration. The light theme and saved preferences are kept.
 - Key legends stay black on every lit color and light on dim or unlit keys, without flickering during animations.
 - Brightness and speed controls offer only the steps the keyboard can represent. Existing presets keep their stored values until you edit that field.
 - The logo badge beside the knob is drawn as a flat plate in the case. Its light is still selected and colored as before.
+- Connected devices share rows of two equal cards when both fit, and stack in narrow or enlarged windows.
+- Pointing at tabs, options and list entries recolors them without moving or resizing anything.
 - `Unsaved` appears beside the preset name. Save confirmations are brief and stay with the preset they belong to.
 - Explain the travel display and switch calibration. Both remain unavailable.
 
