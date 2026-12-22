@@ -529,6 +529,15 @@ mod tests {
             return;
         }
         let j = client(&root, true).unwrap();
+        if let Some(point) = stage.strip_prefix("solid-") {
+            let _ = solid_session(&j, &[(3000, Some(PassiveReport::StatusEnd))], |step| {
+                if format!("{step:?}").to_lowercase().starts_with(point) {
+                    std::process::exit(42);
+                }
+                Ok(())
+            });
+            unreachable!("{stage}");
+        }
         j.run(Target::Pair(0, 0), || {
             if stage == "prepared" {
                 j.transition(
@@ -596,6 +605,11 @@ mod tests {
             "transfer",
             "verification",
             "settling",
+            "solid-listening",
+            "solid-ready",
+            "solid-sending",
+            "solid-submitted",
+            "solid-quiet",
             "local_save",
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -609,7 +623,10 @@ mod tests {
             ));
             drop(j);
             assert_eq!(child(root, stage), 42);
-            let block = matches!(stage, "transfer" | "verification" | "settling");
+            let block = matches!(
+                stage,
+                "transfer" | "verification" | "settling" | "solid-submitted" | "solid-quiet"
+            );
             assert_eq!(client(root, false).is_err(), block);
             assert_eq!(client(root, true).is_err(), block);
             // New runtime lease, boot, port and identity cannot clear an old ambiguity.
@@ -622,10 +639,12 @@ mod tests {
             assert_eq!(
                 phase,
                 match stage {
-                    "preflight" => None,
+                    "preflight" | "solid-listening" | "solid-ready" | "solid-sending" => None,
                     "prepared" => Some(Phase::Prepared),
                     "transfer" => Some(Phase::Submitting),
-                    "verification" | "settling" => Some(Phase::Submitted),
+                    "verification" | "settling" | "solid-submitted" | "solid-quiet" => {
+                        Some(Phase::Submitted)
+                    }
                     _ => Some(Phase::Completed),
                 }
             );
@@ -867,11 +886,11 @@ mod tests {
                 .unwrap();
                 j.require_settling();
                 let t = std::time::Instant::now();
-                let mut window = SaveWindow::open(t);
+                let mut window = SaveWindow::open(t, SaveWindow::QUIET);
                 assert_eq!(window.advance(t + ms(1000), None), SaveDecision::Submit);
                 j.before_send(solid().payload()).unwrap();
                 j.after_send().unwrap();
-                window.submitted(t + ms(2000));
+                window.submitted(t + ms(2000), t + ms(2000));
                 for r in reports {
                     let _ = window.advance(t + ms(2100), Some(r));
                 }
@@ -890,6 +909,230 @@ mod tests {
             };
             assert_eq!(load(&j.file).unwrap().unwrap().phase, expected);
             assert_eq!(admit(&j.file).is_err(), !settles);
+        }
+    }
+
+    use crate::solid::{session::*, SolidStep};
+    use crate::supervised::PassiveReport;
+
+    struct Script<'a> {
+        journal: &'a Journal,
+        pair: u8,
+        began: std::time::Instant,
+        lost: bool,
+    }
+
+    impl Link for Script<'_> {
+        fn selector(&self) -> Result<Vec<u8>, String> {
+            self.journal.begin_query().map_err(|e| e.to_string())?;
+            let mut response = vec![0; 65];
+            response[1..3].copy_from_slice(&[133, self.pair]);
+            self.journal.capture_selector(&response);
+            Ok(response)
+        }
+        fn restrict(&self) -> Result<(), String> {
+            let q = solid().qualification(crate::VersionEvidence::SupportPackageMatch);
+            self.journal.restrict_solid(q).map_err(|e| e.to_string())
+        }
+        fn send(&self) -> Result<(std::time::Instant, std::time::Instant), String> {
+            let text = |e: GmmkError| e.to_string();
+            self.journal.before_send(solid().payload()).map_err(text)?;
+            if self.lost {
+                self.journal.poison();
+                return Err("Device disconnected".into());
+            }
+            self.journal.after_send().map_err(text)?;
+            Ok((self.began, self.began))
+        }
+    }
+
+    /// Real journal and sequence with scripted receipts. Milliseconds count
+    /// from the start. The quiet interval ends at 1000, the report leaves at
+    /// 1500 and the start marker arrives at 1600.
+    fn solid_session(
+        j: &Journal,
+        after: &[(u64, Option<PassiveReport>)],
+        mut observe: impl FnMut(SolidStep) -> Result<(), String>,
+    ) -> Result<(), String> {
+        solid_script(j, (0, false), &[], after, &mut observe)
+    }
+
+    fn solid_script(
+        j: &Journal,
+        (pair, lost): (u8, bool),
+        before: &[(u64, Option<PassiveReport>)],
+        after: &[(u64, Option<PassiveReport>)],
+        observe: &mut dyn FnMut(SolidStep) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let ms = std::time::Duration::from_millis;
+        // Slightly ahead, so the first interval is over at 1000 whatever the load.
+        let t = std::time::Instant::now() + ms(60_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let push = |n, report: Option<PassiveReport>| {
+            let length = if report.is_some() { 4 } else { 0 };
+            let at = t + ms(n);
+            tx.send(Ok(Receipt { at, length, report })).unwrap();
+        };
+        before.iter().for_each(|(n, r)| push(*n, *r));
+        push(1000, None);
+        let link = Script {
+            journal: j,
+            pair,
+            began: t + ms(1500),
+            lost,
+        };
+        // Later receipts must not be queued before the last look at the input.
+        let mut step = |s| {
+            if matches!(s, SolidStep::Submitted { .. }) && !after.is_empty() {
+                push(1600, Some(PassiveReport::StatusStart));
+                after.iter().for_each(|(n, r)| push(*n, *r));
+                push(40_000, None);
+            } else if matches!(s, SolidStep::Submitted { .. }) {
+                push(40_000, None);
+            }
+            observe(s)
+        };
+        j.run(Target::Pair(0, 0), || {
+            settle_one(j, &link, (0, 0), ms(1000), &rx, &mut step)
+        })
+    }
+
+    #[test]
+    fn settled_solid_completes_only_after_one_ordered_pair_and_the_observer() {
+        use PassiveReport::*;
+        let end = (4300, Some(StatusEnd));
+        for (after, completes) in [
+            (vec![end], true),
+            (vec![(2000, Some(OtherReport(Some(1)))), end], true),
+            (vec![], false),                                 // no start
+            (vec![(2000, None)], false),                     // no end
+            (vec![end, (4400, Some(StatusStart))], false),   // second save
+            (vec![(1700, Some(StatusStart)), end], false),   // repeated start
+            (vec![end, (4400, Some(StatusEnd))], false),     // repeated end
+            (vec![(2000, Some(Profile(0, 1))), end], false), // layer control
+            (vec![(2000, Some(InvalidStatus)), end], false),
+            (vec![(32_000, Some(StatusEnd))], false), // late end
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let mut steps = Vec::new();
+            let result = solid_session(&j, &after, |s| {
+                steps.push(s);
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), completes, "{after:?} {result:?}");
+            let sent = |s: &&SolidStep| matches!(s, SolidStep::Submitted { .. });
+            assert_eq!(steps.iter().filter(sent).count(), 1);
+            assert_eq!(
+                matches!(steps.last(), Some(SolidStep::Quiet { .. })),
+                completes
+            );
+            let phase = load(&j.file).unwrap().unwrap().phase;
+            assert_eq!(phase == Phase::Completed, completes);
+            assert_eq!(phase == Phase::Ambiguous, !completes);
+            assert!(solid_session(&j, &[end], |_| Ok(())).is_err());
+            drop(j);
+            assert_eq!(client(tmp.path(), true).is_err(), !completes);
+        }
+    }
+
+    #[test]
+    fn settled_solid_stops_before_or_after_submission_without_a_second_report() {
+        use PassiveReport::*;
+        let end = [(4300, Some(StatusEnd))];
+        // Nothing sent: wrong pair, activity while listening, observer refusal.
+        for (pair, before, refuse) in [
+            (1, vec![], ""),
+            (0, vec![(10, Some(StatusEnd))], ""),
+            (0, vec![(10, Some(Profile(0, 0)))], ""),
+            (0, vec![], "Listening"),
+            (0, vec![], "Ready"),
+            (0, vec![], "Sending"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let result = solid_script(&j, (pair, false), &before, &end, &mut |s| {
+                assert!(!matches!(s, SolidStep::Submitted { .. }));
+                if !refuse.is_empty() && format!("{s:?}").starts_with(refuse) {
+                    return Err("Refused".into());
+                }
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(load(&j.file).unwrap(), None);
+            drop(j);
+            assert!(client(tmp.path(), true).is_ok());
+        }
+        // Possibly sent: lost transfer, observer refusal, lost input.
+        for (lost, refuse) in [
+            (true, "none"),
+            (false, "Submitted"),
+            (false, "Report"),
+            (false, "Quiet"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let result = solid_script(&j, (0, lost), &[], &end, &mut |s| {
+                if format!("{s:?}").starts_with(refuse) {
+                    return Err("Refused".into());
+                }
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert_eq!(load(&j.file).unwrap().unwrap().phase, Phase::Ambiguous);
+            drop(j);
+            assert!(client(tmp.path(), true).is_err());
+        }
+        // A replaced connection is found after settling and still keeps the stop.
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        let link = solid_session(&j, &end, |s| match s {
+            SolidStep::Quiet { .. } => {
+                fs::rename(j.file.parent().unwrap(), tmp.path().join("moved")).unwrap();
+                fs::create_dir(j.file.parent().unwrap()).map_err(|e| e.to_string())
+            }
+            _ => Ok(()),
+        });
+        assert!(link.is_err());
+        let moved = tmp.path().join("moved/342d-e3f0.json");
+        assert_eq!(load(&moved).unwrap().unwrap().phase, Phase::Submitted);
+        let tmp = tempfile::tempdir().unwrap();
+        let j = client(tmp.path(), true).unwrap();
+        let replaced = j.run(Target::Pair(0, 0), || {
+            send(&j, 7)?;
+            Err::<(), _>("Connection replaced".into())
+        });
+        assert!(replaced.is_err() && admit(&j.file).is_err());
+        for (receipts, sent) in [(0, false), (1, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let j = client(tmp.path(), true).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            for _ in 0..receipts {
+                let (length, report) = (0, None);
+                tx.send(Ok(Receipt { at, length, report })).unwrap();
+            }
+            let link = Script {
+                journal: &j,
+                pair: 0,
+                began: at,
+                lost: false,
+            };
+            let mut tx = Some(tx);
+            let result = j.run(Target::Pair(0, 0), || {
+                settle_one(&j, &link, (0, 0), Default::default(), &rx, &mut |s| {
+                    // The reader reports its error or ends without one.
+                    if matches!(s, SolidStep::Submitted { .. }) {
+                        tx.take().unwrap().send(Err("Input lost".into())).unwrap();
+                    } else if receipts == 0 {
+                        tx.take();
+                    }
+                    Ok(())
+                })
+            });
+            assert!(result.is_err());
+            assert_eq!(load(&j.file).unwrap().is_some(), sent);
+            assert_eq!(admit(&j.file).is_err(), sent);
         }
     }
 

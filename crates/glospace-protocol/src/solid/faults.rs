@@ -11,10 +11,10 @@ const fn ms(n: u64) -> Duration {
 }
 
 fn submitted(t: Instant) -> SaveWindow {
-    let mut w = SaveWindow::open(t);
+    let mut w = SaveWindow::open(t, SaveWindow::QUIET);
     assert_eq!(w.advance(t + ms(999), None), Wait(ms(1)));
     assert_eq!(w.advance(t + ms(1000), None), Submit);
-    w.submitted(t + ms(2000));
+    w.submitted(t + ms(1999), t + ms(2000));
     w
 }
 
@@ -44,7 +44,7 @@ fn only_one_complete_pair_and_a_quiet_margin_settle_a_save() {
     ];
     // Before submission, any event means the keyboard is not idle.
     for report in unexpected {
-        let mut w = SaveWindow::open(t);
+        let mut w = SaveWindow::open(t, SaveWindow::QUIET);
         assert!(matches!(w.advance(t, Some(report)), Stop(_)));
         assert!(matches!(w.advance(at(1000), None), Stop(_)));
     }
@@ -78,34 +78,68 @@ fn missing_and_late_markers_never_settle() {
         assert!(matches!(w.advance(at(32_100), input), Stop(_)));
     }
     // No submission without the quiet interval first.
-    let mut early = SaveWindow::open(t);
-    early.submitted(t);
+    let mut early = SaveWindow::open(t, SaveWindow::QUIET);
+    early.submitted(t, t);
     assert!(matches!(early.advance(t, Some(StatusStart)), Stop(_)));
 }
 
 #[test]
 fn reader_waits_out_the_window_and_keeps_errors() {
     let t = Instant::now();
-    let replay = |w: &mut SaveWindow, from: u64, script: &[(u64, Option<PassiveReport>)]| {
+    let replay = |w: &mut SaveWindow, script: &[(u64, Option<PassiveReport>)]| {
         let mut script = script.iter();
-        w.run(t + ms(from), |_| match script.next() {
+        w.run(|| match script.next() {
             Some((n, r)) => Ok((t + ms(*n), *r)),
             None => Err("Input lost".into()),
         })
     };
-    let mut w = SaveWindow::open(t);
-    assert_eq!(replay(&mut w, 0, &[(400, None), (1000, None)]), Ok(Submit));
-    w.submitted(t + ms(2000));
+    let mut w = SaveWindow::open(t, SaveWindow::QUIET);
+    assert_eq!(replay(&mut w, &[(400, None), (1000, None)]), Ok(Submit));
+    w.submitted(t + ms(1999), t + ms(2000));
     let save = [
         (2100, Some(StatusStart)),
         (4800, Some(StatusEnd)),
         (5800, None),
     ];
-    assert!(matches!(replay(&mut w, 2000, &save), Ok(Settled(_))));
+    assert!(matches!(replay(&mut w, &save), Ok(Settled(_))));
     let mut w = submitted(t);
-    assert_eq!(replay(&mut w, 2000, &save[..2]), Err("Input lost".into()));
+    assert_eq!(replay(&mut w, &save[..2]), Err("Input lost".into()));
     let mut w = submitted(t);
-    assert!(replay(&mut w, 2000, &save[1..]).is_err());
+    assert!(replay(&mut w, &save[1..]).is_err());
+}
+
+#[test]
+fn a_longer_watch_keeps_the_stop_and_earlier_activity_is_never_the_start() {
+    let t = Instant::now();
+    let at = |n| t + ms(n);
+    let open = || {
+        let mut w = SaveWindow::open(t, ms(10_000));
+        assert_eq!(w.advance(at(9_999), None), Wait(ms(1)));
+        assert_eq!(w.advance(at(10_000), None), Submit);
+        w.submitted(at(10_100), at(10_104));
+        w
+    };
+    // The marker may arrive while the transfer is still returning.
+    for start in [10_100, 10_102, 10_150] {
+        let mut w = open();
+        assert!(matches!(w.advance(at(10_050), None), Wait(_)));
+        assert!(matches!(w.advance(at(start), Some(StatusStart)), Wait(_)));
+        assert!(matches!(w.advance(at(12_900), Some(StatusEnd)), Wait(_)));
+        // Quiet for the shortest interval, but still watching.
+        assert_eq!(w.advance(at(13_900), None), Wait(ms(9_000)));
+        let mut late = open();
+        let _ = late.advance(at(start), Some(StatusStart));
+        let _ = late.advance(at(12_900), Some(StatusEnd));
+        assert!(matches!(
+            late.advance(at(20_000), Some(StatusStart)),
+            Stop(_)
+        ));
+        assert!(matches!(w.advance(at(22_900), None), Settled(_)));
+    }
+    assert!(matches!(
+        open().advance(at(10_099), Some(StatusStart)),
+        Stop(_)
+    ));
 }
 
 /// One settings page as the reference rebuilds it: the changed record is left

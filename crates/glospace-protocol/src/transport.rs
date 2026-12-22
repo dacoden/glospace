@@ -7,6 +7,7 @@ use crate::{
     VISUALIZATION_INTERFACE,
 };
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+use std::cell::Cell;
 use std::ffi::CString;
 use std::path::Path;
 use std::thread;
@@ -89,6 +90,8 @@ pub struct GmmkDevice {
     pub(crate) versions: crate::firmware::SessionVersions,
     pub(crate) device: HidDevice,
     pub(crate) visualization_device: Option<HidDevice>,
+    /// Around the latest feature transfer itself, without journal work or pacing.
+    transferred: Cell<Option<(Instant, Instant)>>,
     path: String,
     generation: std::path::PathBuf,
     pub(crate) journal: crate::transaction::Journal,
@@ -171,6 +174,7 @@ impl GmmkDevice {
             versions: Default::default(),
             device,
             visualization_device,
+            transferred: Cell::new(None),
             path: path.to_owned(),
             generation,
             journal,
@@ -215,55 +219,35 @@ impl GmmkDevice {
     /// Candidate release path for one shared Solid. Needs the reviewed labels
     /// on this connection, the expected active pair and a settled save. Any
     /// other outcome after submission stays a durable stop. One report, no
-    /// retry, no follow-up. `observe` receives classified events, never keys.
+    /// retry, no follow-up. Uses up the passive input of this handle.
+    /// `quiet` applies before and after. [`SaveWindow::QUIET`] is the minimum.
+    ///
+    /// [`SaveWindow::QUIET`]: crate::solid::SaveWindow::QUIET
     pub fn submit_settled_solid(
-        &self,
+        &mut self,
         pair: (u8, u8),
         expected: crate::solid::SharedSolid,
-        mut observe: impl FnMut(crate::supervised::PassiveReport),
+        quiet: Duration,
+        observe: &mut dyn FnMut(crate::solid::SolidStep) -> Result<(), String>,
     ) -> Result<(), String> {
-        use crate::solid::{SaveDecision, SaveWindow};
-        use crate::supervised::PassiveReport;
+        use crate::solid::session::{listen, settle_one};
         crate::require_manual_configuration()?;
-        let text = |e: GmmkError| e.to_string();
-        if self.version_evidence().map_err(text)? != crate::VersionEvidence::SupportPackageMatch {
+        let evidence = self.version_evidence().map_err(|e| e.to_string())?;
+        if evidence != crate::VersionEvidence::SupportPackageMatch {
             return Err("Reviewed firmware labels not observed on this connection".into());
         }
         let input = self
             .visualization_device
-            .as_ref()
-            .ok_or_else(|| text(GmmkError::VisualizationInterfaceNotFound))?;
-        let mut read = |wait: Duration| {
-            let mut raw = [0; 64];
-            let wait = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
-            let length = input
-                .read_timeout(&mut raw, wait)
-                .map_err(|e| e.to_string())?;
-            let report = (length > 0).then(|| PassiveReport::classify(&raw[..length]));
-            if let Some(report) = report.filter(|r| !matches!(r, PassiveReport::OtherReport(_))) {
-                observe(report);
-            }
-            Ok((Instant::now(), report))
-        };
-        self.submit(crate::Target::Pair(pair.0, pair.1), || {
-            let response = self.get_profile().map_err(text)?;
-            if response.len() != 65 || Self::parse_profile_response(&response).ok() != Some(pair) {
-                return Err("Active profile and layer differ from the request".into());
-            }
-            self.restrict_to_shared_solid(expected)?;
-            self.journal.require_settling();
-            // After the pair check, so a switch in between ends the attempt.
-            let mut window = SaveWindow::open(Instant::now());
-            if window.run(Instant::now(), &mut read)? != SaveDecision::Submit {
-                return Err("No quiet interval before submission".into());
-            }
-            self.send_feature(expected.payload()).map_err(text)?;
-            window.submitted(Instant::now());
-            match window.run(Instant::now(), &mut read)? {
-                SaveDecision::Settled(settled) => self.journal.settle(settled),
-                _ => return Err("Save not seen to settle".into()),
-            }
-            Ok(())
+            .take()
+            .ok_or_else(|| GmmkError::VisualizationInterfaceNotFound.to_string())?;
+        let link = SolidLink(self, expected);
+        thread::scope(|scope| {
+            // Dropping the receiver ends the reader, also on a panic.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            scope.spawn(move || listen(&input, &sender));
+            link.0.submit(crate::Target::Pair(pair.0, pair.1), || {
+                settle_one(&link.0.journal, &link, pair, quiet, &receiver, observe)
+            })
         })
     }
 
@@ -307,7 +291,9 @@ impl GmmkDevice {
     fn transfer(&self, report: &[u8], delay_ms: u64) -> Result<(), GmmkError> {
         self.check_connection()?;
         log_report(report);
+        let began = Instant::now();
         self.device.send_feature_report(report)?;
+        self.transferred.set(Some((began, Instant::now())));
         thread::sleep(Duration::from_millis(delay_ms));
         self.check_connection()
     }
@@ -343,6 +329,29 @@ impl GmmkDevice {
         payload[7] = calculate_checksum(&payload[0..7]);
 
         self.send_feature(&payload)
+    }
+}
+
+struct SolidLink<'a>(&'a GmmkDevice, crate::solid::SharedSolid);
+
+impl crate::solid::session::Link for SolidLink<'_> {
+    fn selector(&self) -> Result<Vec<u8>, String> {
+        self.0.get_profile().map_err(|e| e.to_string())
+    }
+
+    fn restrict(&self) -> Result<(), String> {
+        self.0.restrict_to_shared_solid(self.1)
+    }
+
+    fn send(&self) -> Result<(Instant, Instant), String> {
+        // Nothing follows this report, so the usual pacing has no purpose.
+        self.0
+            .send_feature_with_delay(self.1.payload(), 0)
+            .map_err(|e| e.to_string())?;
+        self.0
+            .transferred
+            .get()
+            .ok_or_else(|| "Missing transfer times".into())
     }
 }
 

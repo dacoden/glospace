@@ -164,27 +164,37 @@ enum Phase {
 pub struct SaveWindow {
     phase: Phase,
     deadline: Instant,
+    quiet: Duration,
+    /// Just before the transfer. Earlier activity cannot belong to it.
+    began: Instant,
 }
 
 impl SaveWindow {
-    const QUIET: Duration = Duration::from_secs(1);
-    const START_LIMIT: Duration = Duration::from_secs(2);
-    const END_LIMIT: Duration = Duration::from_secs(30);
+    /// Shortest accepted quiet interval on each side. An assumption under
+    /// evaluation, not a documented property of the keyboard.
+    pub const QUIET: Duration = Duration::from_secs(1);
+    pub const START_LIMIT: Duration = Duration::from_secs(2);
+    pub const END_LIMIT: Duration = Duration::from_secs(30);
 
-    pub fn open(now: Instant) -> Self {
+    /// A longer interval can watch for activity after the shortest one.
+    pub fn open(now: Instant, quiet: Duration) -> Self {
+        let quiet = quiet.max(Self::QUIET);
         Self {
             phase: Phase::Baseline,
-            deadline: now + Self::QUIET,
+            deadline: now + quiet,
+            quiet,
+            began: now,
         }
     }
 
-    /// Call once the single report has been sent.
-    pub fn submitted(&mut self, now: Instant) {
+    /// Call once with the times just before and after the single transfer.
+    pub fn submitted(&mut self, began: Instant, returned: Instant) {
         self.phase = match self.phase {
             Phase::Ready => Phase::AwaitStart,
             _ => Phase::Closed,
         };
-        self.deadline = now + Self::START_LIMIT;
+        self.began = began;
+        self.deadline = returned + Self::START_LIMIT;
     }
 
     /// `None` is an empty passive read. Only that can end a quiet interval.
@@ -212,12 +222,15 @@ impl SaveWindow {
             }
             (Settling, None) if late => return Settled(SaveSettled(())),
             (phase, None) => phase,
+            (AwaitStart, Some(_)) if now < self.began => {
+                return Stop("Keyboard activity just before the report")
+            }
             (AwaitStart, Some(PassiveReport::StatusStart)) if !late => {
                 self.deadline = now + Self::END_LIMIT;
                 AwaitEnd
             }
             (AwaitEnd, Some(PassiveReport::StatusEnd)) if !late => {
-                self.deadline = now + Self::QUIET;
+                self.deadline = now + self.quiet;
                 Settling
             }
             (Baseline, Some(_)) => return Stop("Keyboard activity before submission"),
@@ -230,21 +243,21 @@ impl SaveWindow {
     /// of each receipt and never sends anything.
     pub(crate) fn run(
         &mut self,
-        mut now: Instant,
-        mut read: impl FnMut(Duration) -> Result<(Instant, Option<PassiveReport>), String>,
+        mut read: impl FnMut() -> Result<(Instant, Option<PassiveReport>), String>,
     ) -> Result<SaveDecision, String> {
-        let mut wait = self.deadline.saturating_duration_since(now);
         loop {
-            let input;
-            (now, input) = read(wait)?;
+            let (now, input) = read()?;
             match self.advance(now, input) {
-                SaveDecision::Wait(left) => wait = left,
+                SaveDecision::Wait(_) => (),
                 SaveDecision::Stop(reason) => return Err(reason.into()),
                 decision => return Ok(decision),
             }
         }
     }
 }
+
+pub(crate) mod session;
+pub use session::SolidStep;
 
 #[cfg(test)]
 mod faults;
