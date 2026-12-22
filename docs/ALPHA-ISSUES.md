@@ -22,7 +22,7 @@ For the first four issues and for shared Solid only. The remote issues are uncha
 |---|---|---|
 | Solid without clearing overrides | Ready to close. Plans that clear, pair, mix or replace are rejected in tests. | Nothing offline |
 | Versions and variants | Sufficient for Solid. The vendor gives this layout its own product ID, and a session without the reviewed versions stays ineligible. | Reported versions do not prove installed bytes. Operations that address keys need their own argument. |
-| Transaction readiness | The [save window](../crates/glospace-protocol/src/solid.rs) and journal rule are tested. Host success alone can no longer finish that path. | One supervised observation of a real save |
+| Transaction readiness | The [save window](../crates/glospace-protocol/src/solid.rs) and journal rule are tested. Host success alone can no longer finish that path. | One supervised save followed the rule. One sample sets no time limit |
 | Interrupted saves | Most of the rebuild leaves an erased record that startup is designed to detect. Expected result: a settings reset. | Behavior when power fails inside an erase or the last write, a way out of a stop and disclosure |
 
 For a first contribution, start with a synthetic CLI rejection test in issue 8 or document one unconfirmed identifier in issue 9. See the [roadmap](ROADMAP.md) for dependent work.

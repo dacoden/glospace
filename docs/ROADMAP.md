@@ -13,7 +13,7 @@ See the [shared Solid contract and fault cases](SHARED-SOLID.md) for what is imp
 The [2026-12-22 review](ALPHA-ISSUES.md#assessment-2026-12-22) judged the remaining risk against an ordinary color change, not against a firmware update.
 
 1. **Device.** Done for Solid. The product ID belongs to one model and layout, the reported versions must match on the same connection and the report has no key index.
-2. **Next command.** The rule exists offline: quiet, one report, exactly one start and end, quiet again. Anything else stops. It needs one supervised observation on a real keyboard.
+2. **Next command.** The rule exists offline: quiet, one report, exactly one start and end, quiet again. Anything else stops. One supervised save on a real keyboard followed it. Every Apply must still check itself.
 3. **Interruption.** The likely result is a reset of settings, which can include bindings and macros. A small risk shared with every stock save remains unmeasured. Users must be told before the first Apply. Do not interrupt a working keyboard.
 4. **Way out of a stop.** A missed marker must not block a healthy keyboard forever. Design and review a deliberate, operation-specific release. No timer or automatic clearing.
 5. **Narrow admission.** One policy entry for this one operation across the app, CLI and library, with rejection tests, then an owner decision.
