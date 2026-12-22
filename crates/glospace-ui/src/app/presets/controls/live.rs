@@ -452,7 +452,13 @@ fn edit(ui: &mut Ui, preset: &mut Preset, board: &Board, selected: &Keys) {
     });
     let (rgb, brightness) = ui
         .horizontal_wrapped(|ui| {
-            ui.strong(format!("Selected keys · {}", selected.len()));
+            // The badge has a light but is not a key.
+            let keys = selected.iter().filter(|id| *id != "Badge").count();
+            ui.strong(match (keys, keys < selected.len()) {
+                (0, true) => "Selected badge".to_owned(),
+                (n, true) => format!("Selected keys · {n} and badge"),
+                (n, false) => format!("Selected keys · {n}"),
+            });
             if mixed {
                 ui.label("Mixed");
             }

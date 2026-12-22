@@ -38,8 +38,8 @@ fn readable(fill: Color32, amount: f32) -> Color32 {
     Color32::from(color * (1. - t) + egui::Rgba::WHITE * t)
 }
 
-/// Ink for text and icons. Every mark is drawn through here so letters, arrows
-/// and the badge cannot drift apart.
+/// Ink for keycap text and icons. Every mark is drawn through here so letters
+/// and arrows cannot drift apart.
 struct Ink<'a> {
     painter: &'a egui::Painter,
     color: Color32,
@@ -71,9 +71,18 @@ struct Cap {
     contour: Option<Box<[egui::Pos2]>>,
 }
 impl Cap {
+    /// The logo badge has a light and a lighting address, but it is a flat plate in
+    /// the case. It reaches further back than a keycap would.
+    fn plate(&self) -> Option<Rect> {
+        (self.def.logical_id == "Badge").then(|| {
+            let mut plate = self.top.expand(0.02);
+            plate.min.y = -0.34;
+            plate
+        })
+    }
     fn hit(&self, p: egui::Pos2) -> bool {
         let Some(points) = &self.contour else {
-            return self.top.contains(p);
+            return self.plate().unwrap_or(self.top).contains(p);
         };
         let mut inside = false;
         let mut a = points[points.len() - 1];
@@ -111,7 +120,6 @@ fn enter_outline(top: Rect, stem: Rect) -> Box<[egui::Pos2]> {
 
 fn legend(def: &KeyDef, u: f32) -> &'static str {
     match def.logical_id {
-        "Badge" => "",
         "PageUp" if u < 38. => "PU",
         "PageDown" if u < 38. => "PD",
         "ShiftLeft" | "ShiftRight" if u < 35. => "Sh",
@@ -120,6 +128,49 @@ fn legend(def: &KeyDef, u: f32) -> &'static str {
         "AltRight" if u < 35. => "Alt",
         _ => def.label,
     }
+}
+
+/// Badge light on its dark plate. An unlit emblem stays visible in gray.
+fn emblem(fill: Color32) -> Color32 {
+    let level = f32::from(fill.r().max(fill.g()).max(fill.b())) / 255.;
+    let lift = (84. * (1. - level)).round() as u8;
+    let [r, g, b, _] = fill.to_array();
+    readable(
+        Color32::from_rgb(
+            r.saturating_add(lift),
+            g.saturating_add(lift),
+            b.saturating_add(lift),
+        ),
+        1.,
+    )
+}
+
+/// A plate level with the case: no cap edge, no shadow, no legend. It carries a
+/// simplified wave mark and a small indicator, both in the badge light.
+fn badge(painter: &egui::Painter, plate: Rect, u: f32, fill: Color32, selected: bool) {
+    let light = emblem(fill);
+    let edge = if selected {
+        Stroke::new(2.5, PURPLE)
+    } else {
+        Stroke::new(1., Color32::from_gray(74))
+    };
+    let base = Color32::from_rgb(27, 31, 39).lerp_to_gamma(fill, 0.16);
+    painter.rect(plate, 1.5, base, edge, StrokeKind::Inside);
+    let at = |x: f32, y: f32| plate.center_top() + vec2(x, y) * u;
+    for (y, half) in [(0.27, 0.17), (0.41, 0.25), (0.55, 0.17)] {
+        let wave = (0..=12)
+            .map(|i| {
+                let t = i as f32 / 6. - 1.;
+                at(t * half, y - 0.065 * (t * 2.6).sin() - 0.03 * t)
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            wave,
+            Stroke::new((u * 0.055).max(1.2), light),
+        ));
+    }
+    let indicator = Rect::from_center_size(at(0., 0.93), vec2(0.42, 0.13) * u);
+    painter.rect_filled(indicator, u * 0.065, light);
 }
 
 fn geometry(layout: KeyboardLayout) -> &'static [Cap] {
@@ -371,6 +422,18 @@ impl Board {
             let def = cap.def;
             let (fill, mark) = color(def, cap.top.center());
             let selected = keys.contains(def.logical_id);
+            if let Some(plate) = cap.plate() {
+                let plate = self.rect(plate);
+                badge(&painter, plate, u, fill, selected);
+                let corner = plate.right_bottom() - vec2(6., 7.);
+                if selected {
+                    painter.circle_filled(corner, 4., Color32::BLACK);
+                    painter.circle_filled(corner, 3., PURPLE);
+                } else if mark {
+                    painter.circle_filled(corner, 2., LIGHT_INK);
+                }
+                continue;
+            }
             let top = self.rect(cap.top);
             let foot = cap.foot.map(|r| self.rect(r));
             // Fade briefly when a cap crosses between lit and unlit. A settled
@@ -437,18 +500,6 @@ impl Board {
                 if tab {
                     let x = end + 0.05 * u;
                     ink.line([pos2(x, y - 0.17 * u), pos2(x, y + 0.17 * u)], 1.6);
-                }
-            } else if def.logical_id == "Badge" {
-                let c = top.center();
-                let r = u * 0.21;
-                let diamond = [
-                    c + vec2(-r, 0.),
-                    c + vec2(0., -r),
-                    c + vec2(r, 0.),
-                    c + vec2(0., r),
-                ];
-                for i in 0..4 {
-                    ink.line([diamond[i], diamond[(i + 1) % 4]], 1.6);
                 }
             } else {
                 ink.text(top.min + vec2(0.10 * u, 0.08 * u), label, size);
@@ -518,7 +569,16 @@ mod tests {
         assert_eq!(hit(14.1, 3.8), ["Enter"]);
         assert_eq!(hit(13.6, 3.8), ["Hashtag"]);
         assert_eq!(hit(1.6, 4.7), ["BackslashLeft"]);
-        assert_eq!(hit(14.5, 0.5), ["Badge"]);
+        // The whole visible plate selects the badge light and touches no key.
+        for y in [-0.3, 0.1, 0.5, 0.95] {
+            assert_eq!(hit(14.5, y), ["Badge"]);
+        }
+        let plate = keys.iter().find_map(Cap::plate).unwrap();
+        assert!(keys
+            .iter()
+            .filter(|k| k.plate().is_none())
+            .all(|k| !k.top.intersects(plate)));
+        assert_eq!(keys.iter().filter(|k| k.plate().is_some()).count(), 1);
         assert!(hit(15.7, 0.5).is_empty());
         for k in keys {
             let p = k.top.center();
@@ -607,6 +667,40 @@ mod tests {
                     .count(),
                 1
             );
+        }
+    }
+
+    #[test]
+    fn badge_light_is_selectable_only_where_it_can_be_edited() {
+        for (editable, expected) in [(true, vec!["Badge"]), (false, vec![])] {
+            // Both ends of the plate, beyond the area of a keycap.
+            for y in [-0.3, 0.95] {
+                let ctx = egui::Context::default();
+                let mut keys = Keys::new();
+                for pressed in [None, Some(true), Some(false)] {
+                    let pos = pos2(15. * 56., (y + 0.5) * 56.);
+                    let mut events = vec![egui::Event::PointerMoved(pos)];
+                    events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }));
+                    let input = egui::RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(56. * 17.2, 1050.),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        Board::new(ui, KeyboardLayout::Iso).interact(ui, &mut keys, editable);
+                    });
+                    output.textures_delta.clear();
+                }
+                assert!(keys.iter().eq(expected.iter()), "{editable} {y} {keys:?}");
+            }
         }
     }
 
