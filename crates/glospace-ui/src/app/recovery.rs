@@ -5,11 +5,11 @@
 use super::GloSpaceApp;
 use eframe::egui;
 #[cfg(not(test))]
-use glospace_core::{recovery::StoppedKeyboard, Standing};
+use glospace_core::recovery::StoppedKeyboard;
 use glospace_core::{
     recovery::{Health, Progress, Reconnected, Step},
     shared_solid::{self, HEALTH, RECOVERED, RECOVERY_REASON},
-    Stop,
+    Standing, Stop,
 };
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{
@@ -49,18 +49,24 @@ impl Drop for Recovery {
     }
 }
 
+/// A program that works for a moment does not end a stop shown before.
+fn stop_after<E>(standing: Result<Standing, E>, shown: Option<Stop>) -> Option<Stop> {
+    match standing {
+        Ok(Standing::Stopped(stop)) => Some(stop),
+        Ok(Standing::Clear) => None,
+        Ok(Standing::InUse) => shown,
+        Err(_) => Some(Stop {
+            reason: "The keyboard safety record cannot be read.",
+            recoverable: false,
+        }),
+    }
+}
+
 impl GloSpaceApp {
     /// Reads the local record. Never touches the keyboard.
     #[cfg(not(test))]
     pub(super) fn refresh_stop(&mut self) {
-        self.stop = match glospace_core::standing() {
-            Ok(Standing::Stopped(stop)) => Some(stop),
-            Ok(Standing::Clear | Standing::InUse) => None,
-            Err(_) => Some(Stop {
-                reason: "The keyboard safety record cannot be read.",
-                recoverable: false,
-            }),
-        };
+        self.stop = stop_after(glospace_core::standing(), self.stop);
     }
     #[cfg(test)]
     pub(super) fn refresh_stop(&mut self) {}
@@ -154,18 +160,28 @@ impl GloSpaceApp {
     /// Stays visible on every page until the stop is gone.
     pub(super) fn paused_banner(&mut self, ui: &mut egui::Ui) {
         if let Some(stop) = self.stop {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().warn_fg_color, "Keyboard access is paused.");
-                ui.label(stop.reason);
-                if !stop.recoverable {
-                    ui.label("Local editing still works. See the recovery guide.");
-                } else if ui
-                    .add_enabled(!self.is_busy(), egui::Button::new("Recover"))
-                    .clicked()
-                {
-                    self.start_recovery(ui.ctx());
-                }
-            });
+            let attention = ui.visuals().warn_fg_color;
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1., attention))
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        let title = egui::RichText::new("Keyboard access is paused.");
+                        ui.label(title.color(attention).strong().size(17.));
+                        ui.label(stop.reason);
+                        if !stop.recoverable {
+                            ui.label("Local editing still works. See the recovery guide.");
+                        } else if ui
+                            .add_enabled(!self.is_busy(), egui::Button::new("Recover"))
+                            .clicked()
+                        {
+                            self.start_recovery(ui.ctx());
+                        }
+                    });
+                });
+            ui.add_space(6.);
         }
         self.recovery_window(ui.ctx());
     }
@@ -296,6 +312,27 @@ mod tests {
         header_frame(app, ctx, 1280., vec![]);
         let frame = header_frame(app, ctx, 1280., vec![]);
         frame.into_iter().map(|(t, _)| t + "\n").collect()
+    }
+
+    #[test]
+    fn a_stop_stays_visible_while_another_program_works() {
+        let stop = Stop {
+            reason: "Fixture reason.",
+            recoverable: true,
+        };
+        let reason = |standing, shown| stop_after(standing, shown).map(|s: Stop| s.reason);
+        type Read = Result<Standing, ()>;
+        assert_eq!(
+            reason(Read::Ok(Standing::InUse), Some(stop)),
+            Some(stop.reason)
+        );
+        assert_eq!(reason(Read::Ok(Standing::InUse), None), None);
+        assert_eq!(reason(Read::Ok(Standing::Clear), Some(stop)), None);
+        assert_eq!(
+            reason(Read::Ok(Standing::Stopped(stop)), None),
+            Some(stop.reason)
+        );
+        assert!(!stop_after(Read::Err(()), None).unwrap().recoverable);
     }
 
     #[test]
