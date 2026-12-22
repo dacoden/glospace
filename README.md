@@ -4,7 +4,7 @@ A native Linux keyboard configuration editor and profile observer for the **Glor
 
 **v0.1.0-alpha.1 developer preview · source only.** Design effects, compare key travel settings, prepare mappings and edit macros. Save settings locally and exchange presets. **This preview cannot apply settings to the keyboard and does not replace Glorious CORE.** Hardware-aware pages require a matched connected device. Contributors can use the CLI and automated tests without one.
 
-This page describes the developer preview source archive. Earlier installations and private development builds can have hardware writers. Check the CLI help and GUI banner for the observation-only restriction. Do not mix builds.
+This page describes the developer preview source archive. Earlier installations and private development builds can have hardware writers. The CLI help states the observation-only restriction. In the GUI, Apply stays disabled and its tooltip gives the reason. Do not mix builds.
 
 ## Explore the editors
 

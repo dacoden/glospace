@@ -21,3 +21,5 @@ use state::Page;
 pub(crate) use theme::BOARD;
 #[cfg(test)]
 mod simulation;
+#[cfg(test)]
+mod snapshots;

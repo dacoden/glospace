@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New dark palette, outlined workspaces, purple sliders, a small `alpha` badge and full-width device cards with an original illustration. The light theme and saved preferences are kept.
+- Key legends stay black on every lit color and light on dim or unlit keys, without flickering during animations.
+- Brightness and speed controls offer only the steps the keyboard can represent. Existing presets keep their stored values until you edit that field.
+- `Unsaved` appears beside the preset name. Save confirmations are brief and stay with the preset they belong to.
+- Explain the travel display and switch calibration. Both remain unavailable.
+
 ## GloSpace v0.1.0-alpha.1 — Developer Preview
 
 GloSpace is a native Linux editor and observer for the GMMK 3 PRO HE 75% wired ISO. This source-only preview helps developers test and improve local configuration workflows. It cannot change the keyboard or replace CORE.

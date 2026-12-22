@@ -69,6 +69,22 @@ impl GloSpaceApp {
             PresetKind::Lighting => self.lighting_preset_editor = editor,
         }
     }
+    /// Put known library entries on screen without a click or a save.
+    #[cfg(test)]
+    pub(super) fn open_for_snapshot(&mut self, edited: bool) {
+        self.preset_editor.selected = "fps".into();
+        self.lighting_preset_editor.selected = "spectrum".into();
+        if edited {
+            let mut draft = self.config.presets["spectrum"].clone();
+            draft.lighting = Some(PresetLighting::Rainbow {
+                brightness: 85,
+                speed: 60,
+            });
+            self.lighting_preset_editor
+                .drafts
+                .insert("spectrum".into(), draft);
+        }
+    }
     #[cfg(test)]
     pub(super) fn presets_ui(&mut self, ui: &mut egui::Ui, kind: PresetKind) {
         self.editor_page(ui, kind, ui.available_height());
