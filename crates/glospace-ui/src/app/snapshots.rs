@@ -78,6 +78,15 @@ fn scenes() -> Vec<Scene> {
             devices: 3,
             ..scene("review-overview-several", Overview, (1080, 760))
         },
+        Scene {
+            clicks: &["W"],
+            theme: Theme::Light,
+            ..scene("review-performance-light", Performance, (1080, 864))
+        },
+        Scene {
+            theme: Theme::Light,
+            ..scene("review-overview-narrow-light", Overview, (560, 510))
+        },
         scene("review-overview-narrow", Overview, (560, 510)),
         scene("review-overview-wide", Overview, (1920, 700)),
         Scene {
