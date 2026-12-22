@@ -98,7 +98,10 @@ impl GloSpaceApp {
             })
         {
             self.macro_editor.capture = None;
-            self.notify("Recording discarded · Focus or device changed");
+            self.notify(
+                super::Scope::Page(super::super::Page::Macros),
+                "Recording discarded · Focus or device changed",
+            );
             return false;
         }
         let editor = &mut self.macro_editor;

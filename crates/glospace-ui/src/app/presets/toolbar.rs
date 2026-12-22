@@ -2,7 +2,32 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::icons::{button, Icon};
 use super::{drafts, Editor, GloSpaceApp, KeyboardLayout, Preset, PresetKind, PresetLighting};
+use crate::app::{
+    state::{NoticeKind, Scope},
+    theme,
+};
 use eframe::egui;
+
+/// Width of "Unsaved" plus its spacing at the body text size.
+const FEEDBACK: f32 = 66.;
+
+/// One short label on the selector row. Unsaved edits always win over an older
+/// save. Neither word says anything about the connected keyboard.
+pub(in crate::app) fn feedback(
+    app: &mut GloSpaceApp,
+    ui: &mut egui::Ui,
+    scope: &Scope,
+    dirty: bool,
+) {
+    if dirty {
+        let text = egui::RichText::new("Unsaved").color(theme::palette(ui.visuals()).attention);
+        ui.add(egui::Label::new(text).extend())
+            .on_hover_text("These edits are kept only while GloSpace is open. Save to keep them.");
+    } else if let Some(text) = app.notice_for(ui.ctx(), scope, NoticeKind::Saved) {
+        ui.add(egui::Label::new(egui::RichText::new(text).weak()).extend())
+            .on_hover_text("Saved on this computer. Nothing was sent to the keyboard.");
+    }
+}
 
 impl Editor {
     pub(super) fn create(&mut self, app: &mut GloSpaceApp, duplicate: bool) -> Result<(), String> {
@@ -62,7 +87,8 @@ impl Editor {
         self.stage(app, copy);
         self.draft_epoch = self.draft_epoch.wrapping_add(1);
         app.revision = app.revision.wrapping_add(1);
-        app.notify("Copied to Profile settings · Save to keep");
+        let scope = self.scope(app);
+        app.notify(scope, "Copied to Profile settings · Save to keep");
         Ok(())
     }
 
@@ -114,7 +140,7 @@ impl Editor {
         });
         if copy {
             if let Err(reason) = self.copy_to_context(app) {
-                app.status = reason;
+                app.report(self.scope(app), reason);
             }
         }
     }
@@ -144,7 +170,11 @@ impl Editor {
                 self.sources.retain(|_, v| v != &self.selected);
                 self.selected.clear();
             }
+            let ok = result.is_ok();
             self.mutation(app, result);
+            if ok && !app.save_failed {
+                app.notify(self.scope(app), "Deleted");
+            }
         }
     }
 
@@ -155,6 +185,7 @@ impl Editor {
                 egui::vec2(width, 0.),
                 egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                 |ui| {
+                    let profile_draft = self.selected.is_empty() && self.profile_dirty(app);
                     // On small windows the active tab already identifies the page.
                     // Keep the selector, edit icon and four tools on the same row.
                     if width >= 335. {
@@ -164,26 +195,42 @@ impl Editor {
                         .drafts
                         .get(&self.selected)
                         .or_else(|| app.config.presets.get(&self.selected))
-                        .map_or("Profile settings", |p| p.name.as_str());
+                        .map_or("Profile settings", |p| p.name.as_str())
+                        .to_owned();
                     let selector = egui::ComboBox::from_id_salt("preset-library")
-                        .selected_text(name)
-                        .width((ui.available_width() - 48.).clamp(75., 200.))
+                        .selected_text(&name)
+                        // Always leave room for the feedback label, so it never moves
+                        // the selector or wraps onto a second row.
+                        .width(
+                            (ui.available_size_before_wrap().x
+                                - 48.
+                                - FEEDBACK
+                                - if profile_draft { 74. } else { 0. })
+                            .clamp(66., 200.),
+                        )
                         .truncate()
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.selected,
-                                String::new(),
-                                "Profile settings",
-                            );
+                            let mut chosen = self.selected.clone();
+                            ui.selectable_value(&mut chosen, String::new(), "Profile settings");
                             for (id, preset) in app
                                 .config
                                 .presets
                                 .iter()
                                 .filter(|(_, p)| p.kind == self.kind)
                             {
-                                ui.selectable_value(&mut self.selected, id.clone(), &preset.name)
-                                    .on_hover_text(id);
+                                let edited = self.library_dirty(&app.config, id);
+                                let mut label = egui::RichText::new(&preset.name);
+                                if edited {
+                                    label = label.color(theme::palette(ui.visuals()).attention);
+                                }
+                                ui.selectable_value(&mut chosen, id.clone(), label)
+                                    .on_hover_text(if edited {
+                                        format!("{id} · Unsaved")
+                                    } else {
+                                        id.clone()
+                                    });
                             }
+                            self.selected = chosen;
                         });
                     #[cfg(test)]
                     ui.data_mut(|d| {
@@ -191,9 +238,13 @@ impl Editor {
                     });
                     selector.response.on_hover_text(name);
                     self.edit_menu(app, ui);
-                    if self.selected.is_empty()
-                        && self.profile_dirty(app)
-                        && ui.small_button("Discard draft").clicked()
+                    let dirty = self.dirty(app);
+                    feedback(app, ui, &self.scope(app), dirty);
+                    if profile_draft
+                        && ui
+                            .small_button("Discard")
+                            .on_hover_text("Discard draft and return to the saved profile")
+                            .clicked()
                     {
                         self.discard_profile(app);
                         app.revision = app.revision.wrapping_add(1);
@@ -232,15 +283,5 @@ impl Editor {
                 }
             });
         });
-        let mut unsaved = self.unsaved_names(&app.config);
-        if self.profile_dirty(app) {
-            unsaved.push("Profile settings");
-        }
-        if !unsaved.is_empty() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Unsaved · {}", unsaved.join(", ")),
-            );
-        }
     }
 }

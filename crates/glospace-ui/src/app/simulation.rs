@@ -114,13 +114,13 @@ impl GloSpaceApp {
             return;
         }
         if matches!(task, JobTask::Discover) {
-            self.notify("Fixture inventory");
+            self.notify(super::state::Scope::Page(self.page), "Fixture inventory");
             return;
         }
         match self.simulate(effect, task) {
             Ok(label) => {
                 self.status.clear();
-                self.notify(label);
+                self.notify(super::state::Scope::Page(self.page), label);
             }
             Err(e) => self.status = format!("Simulation · {e}"),
         }
@@ -271,7 +271,7 @@ mod tests {
                     app.simulation.profiles[&(id, 0)].base,
                     Some(Op::SetLinkedBreathing(_))
                 ));
-                assert!(app.notice.as_ref().unwrap().0.starts_with("Simulated"));
+                assert!(app.notice.as_ref().unwrap().text.starts_with("Simulated"));
                 assert_eq!(app.config, initial);
             }
             assert!(

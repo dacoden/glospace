@@ -13,7 +13,7 @@ impl GloSpaceApp {
                 .save_after
                 .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.save_config(false);
+            self.save_config(None);
         }
         if self
             .monitor_checked

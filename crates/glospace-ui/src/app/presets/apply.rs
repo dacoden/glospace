@@ -6,7 +6,7 @@ use super::{
     icons::{button, Icon},
     ApplySource, GloSpaceApp, JobEffect, JobTask, Preset, PresetLighting,
 };
-use crate::app::state::ApplyFeedback;
+use crate::app::state::{ApplyFeedback, NoticeKind, Scope};
 use eframe::egui;
 use glospace_core::presets::{preset_target_matches, validate_device};
 use std::borrow::Cow;
@@ -31,9 +31,10 @@ impl GloSpaceApp {
         preset: &Preset,
         source: ApplySource<'_>,
     ) -> bool {
-        let Some(device) = self.selected_descriptor() else {
+        let Some(device) = self.selected_descriptor().cloned() else {
             return false;
         };
+        let device = &device;
         let Some((id, p, l)) = self.editor_context() else {
             return false;
         };
@@ -170,10 +171,15 @@ impl GloSpaceApp {
         );
         let debug = ui.make_persistent_id(("debug", preset.kind.label()));
         let mut open = ui.data(|d| d.get_temp::<bool>(debug)).unwrap_or_default();
-        let hint = if state == "Apply" {
-            blocked.as_deref().unwrap_or(warning)
-        } else {
-            ""
+        let scope = match source {
+            ApplySource::Library(key) => Scope::Preset(preset.kind, key.to_owned()),
+            ApplySource::Profile(_) => Scope::Profile(preset.kind, (id.clone(), p, l)),
+        };
+        let notice = self.notice_for(ui.ctx(), &scope, NoticeKind::Info);
+        let hint = match (&notice, state) {
+            (Some(notice), _) => notice,
+            (None, "Apply") => blocked.as_deref().unwrap_or(warning),
+            _ => "",
         };
         ui.add(egui::Label::new(egui::RichText::new(hint).small()).truncate())
             .on_hover_text(hint);
@@ -186,8 +192,11 @@ impl GloSpaceApp {
                     ui.push_id(token, |ui| {
                         let apply = ui
                             .add_enabled(enabled, egui::Button::new(state))
-                            .on_hover_text(if glospace_core::MANUAL_CONFIGURATION {
-                                "Send the displayed settings to the active target"
+                            .on_hover_text("Send the displayed settings to the active target")
+                            .on_disabled_hover_text(if glospace_core::MANUAL_CONFIGURATION {
+                                blocked
+                                    .as_deref()
+                                    .unwrap_or("Wait for the current operation.")
                             } else {
                                 glospace_core::OBSERVATION_ONLY
                             })
@@ -198,6 +207,7 @@ impl GloSpaceApp {
                         let save = ui
                             .add_enabled(can_save, egui::Button::new("Save"))
                             .on_hover_text("Save locally without sending settings")
+                            .on_disabled_hover_text("No local edits to save")
                             .clicked();
                         (save, apply)
                     })

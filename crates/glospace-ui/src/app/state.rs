@@ -30,6 +30,35 @@ impl Page {
     ];
 }
 
+/// The editor or page a short message belongs to. It is drawn nowhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    Page(Page),
+    Preset(glospace_core::presets::PresetKind, String),
+    Profile(
+        glospace_core::presets::PresetKind,
+        super::synchronization::EditorContext,
+    ),
+    Macro(glospace_core::macros::MacroId),
+}
+
+/// `Saved` only means the local file was written. It never describes the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeKind {
+    Saved,
+    Info,
+}
+
+/// Held in memory only, so nothing reappears after a restart.
+#[derive(Debug)]
+pub(super) struct Notice {
+    pub scope: Scope,
+    pub kind: NoticeKind,
+    pub text: String,
+    /// None stays until it is replaced or dismissed.
+    pub until: Option<std::time::Instant>,
+}
+
 // This presentation token never authorizes a hardware operation. The worker
 // separately checks device identity, transaction ownership and the active pair.
 #[derive(Clone, Copy)]
@@ -94,7 +123,7 @@ pub(crate) struct GloSpaceApp {
     pub(super) job_label: Option<String>,
     pub(super) status: String,
     pub(super) save_failed: bool,
-    pub(super) notice: Option<(String, std::time::Instant)>,
+    pub(super) notice: Option<Notice>,
     pub(super) visualization_seconds: u64,
     pub(super) confirm_reset: bool,
 }

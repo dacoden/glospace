@@ -5,10 +5,13 @@ mod apply;
 mod controls;
 mod debug;
 mod drafts;
+#[cfg(test)]
+mod feedback_tests;
 pub(super) mod icons;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+pub(super) use toolbar::feedback;
 
 use super::{GloSpaceApp, JobEffect, JobTask};
 use eframe::egui;
@@ -85,9 +88,9 @@ impl Editor {
         match result {
             Ok(()) => {
                 app.record_change();
-                app.save_config(true);
+                app.save_config(Some(self.scope(app)));
             }
-            Err(error) => app.status = error,
+            Err(error) => app.report(self.scope(app), error),
         }
     }
 
@@ -309,14 +312,18 @@ impl Editor {
                 self.mutation(app, result.map(|_| ()));
             }
             if ui.button("Export saved preset").clicked() {
-                app.status = app
+                let result = app
                     .config
                     .presets
                     .get(&self.selected)
                     .ok_or_else(|| "Choose a preset".into())
                     .and_then(|p| p.export(Path::new(&self.file)))
-                    .map(|_| "Exported to a new file".into())
-                    .unwrap_or_else(|e| e);
+                    .map(|_| "Exported to a new file".to_owned());
+                let scope = self.scope(app);
+                match result {
+                    Ok(text) => app.notify(scope, text),
+                    Err(error) => app.report(scope, error),
+                }
             }
         });
     }

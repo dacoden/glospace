@@ -5,8 +5,12 @@ mod recording;
 #[cfg(test)]
 mod tests;
 use super::{
-    presets::icons::{button, Icon},
-    GloSpaceApp,
+    presets::{
+        feedback,
+        icons::{button, Icon},
+    },
+    state::Scope,
+    GloSpaceApp, Page,
 };
 use eframe::egui;
 use glospace_core::{
@@ -82,7 +86,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!dirty && !app.config.macros.is_empty(), |ui| {
                 egui::ComboBox::from_id_salt("macro-choice")
-                    .width((ui.available_width() - 190.).clamp(100., 230.))
+                    .width((ui.available_width() - 252.).clamp(100., 230.))
                     .selected_text(
                         self.draft
                             .as_ref()
@@ -98,7 +102,15 @@ impl Editor {
             if selected != self.draft.as_ref().map(|d| d.id) {
                 self.choose(&app.config, selected);
             }
-            if dirty && ui.small_button("Discard edits").clicked() {
+            if let Some(id) = selected {
+                feedback(app, ui, &Scope::Macro(id), dirty);
+            }
+            if dirty
+                && ui
+                    .small_button("Discard")
+                    .on_hover_text("Discard edits")
+                    .clicked()
+            {
                 self.choose(&app.config, selected);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -156,9 +168,9 @@ impl Editor {
                     match commit(app, |cfg| cfg.delete_macro(id)) {
                         Ok(()) => {
                             self.choose(&app.config, None);
-                            app.notify("Deleted");
+                            app.notify(Scope::Page(Page::Macros), "Deleted");
                         }
-                        Err(e) => app.status = e,
+                        Err(e) => app.report(Scope::Page(Page::Macros), e),
                     }
                 }
             }
@@ -173,7 +185,10 @@ impl Editor {
                     match macros::import(Path::new(self.file.trim())) {
                         Ok((id, seq)) => {
                             let id = if app.config.macros.contains_key(&id) {
-                                app.notify("ID already exists · Imported as a new copy");
+                                app.notify(
+                                    Scope::Page(Page::Macros),
+                                    "ID already exists · Imported as a new copy",
+                                );
                                 MacroId::fresh()
                             } else {
                                 id
@@ -181,14 +196,14 @@ impl Editor {
                             self.draft = Some(Draft::new(id, seq, false));
                             self.delete = false;
                         }
-                        Err(e) => app.status = e,
+                        Err(e) => app.report(Scope::Page(Page::Macros), e),
                     }
                 }
                 if let Some(d) = &self.draft {
                     if ui.button("Export draft").clicked() {
                         match macros::export(Path::new(self.file.trim()), d.id, &d.seq) {
-                            Ok(()) => app.notify("Exported"),
-                            Err(e) => app.status = e,
+                            Ok(()) => app.notify(Scope::Page(Page::Macros), "Exported"),
+                            Err(e) => app.report(Scope::Page(Page::Macros), e),
                         }
                     }
                 }
@@ -251,17 +266,15 @@ impl Editor {
                     }) {
                         Ok(()) => {
                             d.original = Some(d.seq.clone());
-                            app.notify("Saved");
+                            app.notify_saved(Scope::Macro(d.id));
                         }
-                        Err(e) => app.status = e,
+                        Err(e) => app.report(Scope::Page(Page::Macros), e),
                     }
                 }
                 let hint = if d.seq.events.is_empty() {
                     "Add or record events"
                 } else if let Err(e) = &valid {
                     e.as_str()
-                } else if d.dirty() {
-                    "Unsaved"
                 } else {
                     "Assign in Key Mapping · Local only"
                 };

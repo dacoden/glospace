@@ -3,7 +3,7 @@
 //! Saved presets are shared library entries. Which entry is open belongs to
 //! a device. Transient selections and generated key tables are not edits.
 use super::{Editor, Preset, PresetLighting};
-use crate::app::{brightness::same_step, synchronization::EditorContext};
+use crate::app::{brightness::same_step, state::Scope, synchronization::EditorContext};
 use glospace_core::model::AppConfig;
 
 impl Editor {
@@ -31,17 +31,39 @@ impl Editor {
             .unwrap_or_default();
     }
 
-    pub(super) fn unsaved_names(&self, config: &AppConfig) -> Vec<&str> {
+    /// Whether one library entry has edits that are not in the saved library.
+    pub(super) fn library_dirty(&self, config: &AppConfig, id: &str) -> bool {
+        self.drafts.get(id).is_some_and(|draft| {
+            config
+                .presets
+                .get(id)
+                .is_none_or(|saved| !equivalent(draft, saved))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn unsaved(&self, config: &AppConfig) -> usize {
         self.drafts
-            .iter()
-            .filter(|(id, draft)| {
-                config
-                    .presets
-                    .get(*id)
-                    .is_none_or(|saved| !equivalent(draft, saved))
-            })
-            .map(|(_, p)| p.name.as_str())
-            .collect()
+            .keys()
+            .filter(|id| self.library_dirty(config, id))
+            .count()
+    }
+
+    /// Unsaved edits in the entry or profile draft currently on screen.
+    pub(super) fn dirty(&self, app: &super::GloSpaceApp) -> bool {
+        if self.selected.is_empty() {
+            self.profile_dirty(app)
+        } else {
+            self.library_dirty(&app.config, &self.selected)
+        }
+    }
+
+    pub(super) fn scope(&self, app: &super::GloSpaceApp) -> Scope {
+        match app.editor_context() {
+            _ if !self.selected.is_empty() => Scope::Preset(self.kind, self.selected.clone()),
+            Some(context) => Scope::Profile(self.kind, context),
+            None => Scope::Page(app.page),
+        }
     }
 }
 

@@ -157,7 +157,7 @@ impl GloSpaceApp {
                 )
                 .clicked()
         {
-            self.save_config(true);
+            self.save_config(Some(crate::app::state::Scope::Page(Page::Overview)));
         }
     }
 }

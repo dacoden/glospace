@@ -1174,7 +1174,7 @@ fn editor_sources_follow_the_device_across_profiles_without_forking_library_draf
     app.select_editing_pair("fixture", (0, 0));
     assert_eq!(app.preset_editor.selected, "typing");
     assert_eq!(app.preset_editor.drafts["fps"].description, "my draft");
-    assert_eq!(app.preset_editor.unsaved_names(&app.config).len(), 1);
+    assert_eq!(app.preset_editor.unsaved(&app.config), 1);
 }
 #[test]
 fn changes_revert_semantically_and_compare_against_the_new_save() {
@@ -1197,7 +1197,7 @@ fn changes_revert_semantically_and_compare_against_the_new_save() {
     app.config.insert_preset("lights", p.clone()).unwrap();
     let editor = &mut app.lighting_preset_editor;
     editor.drafts.insert("lights".into(), p.clone());
-    let dirty = |e: &Editor| e.unsaved_names(&app.config).len();
+    let dirty = |e: &Editor| e.unsaved(&app.config);
     assert_eq!(dirty(editor), 0);
     let mut draft = p.clone();
     draft.name = "Changed".into();
@@ -1221,9 +1221,9 @@ fn changes_revert_semantically_and_compare_against_the_new_save() {
     editor.drafts.insert("lights".into(), draft.clone());
     assert_eq!(dirty(editor), 1);
     app.config.update_preset("lights", draft).unwrap();
-    assert_eq!(editor.unsaved_names(&app.config).len(), 0);
+    assert_eq!(editor.unsaved(&app.config), 0);
     editor.drafts.insert("lights".into(), p);
-    assert_eq!(editor.unsaved_names(&app.config).len(), 1);
+    assert_eq!(editor.unsaved(&app.config), 1);
 }
 
 #[test]
@@ -1735,7 +1735,7 @@ fn profile_actions_use_the_visible_draft_and_never_implicitly_save_or_send() {
             assert!(
                 app.notice
                     .as_ref()
-                    .is_some_and(|(s, _)| s.starts_with("Simulated")),
+                    .is_some_and(|n| n.text.starts_with("Simulated")),
                 "{}",
                 app.status
             );

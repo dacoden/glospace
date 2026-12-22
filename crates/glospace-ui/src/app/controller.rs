@@ -1,5 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
+use super::state::{Notice, NoticeKind, Scope};
 use super::{GloSpaceApp, JobEffect, JobFinished, JobTask, JobValue, Page};
 #[cfg(not(test))]
 use crate::backend;
@@ -103,14 +104,50 @@ impl GloSpaceApp {
         .then_some(first)
     }
 
-    pub(super) fn notify(&mut self, label: impl Into<String>) {
-        self.notice = Some((
-            label.into(),
-            std::time::Instant::now() + std::time::Duration::from_secs(3),
-        ));
+    fn post(&mut self, scope: Scope, kind: NoticeKind, text: String, seconds: Option<u64>) {
+        self.notice = Some(Notice {
+            scope,
+            kind,
+            text,
+            until: seconds.map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s)),
+        });
     }
 
-    pub(super) fn save_config(&mut self, announce: bool) {
+    pub(super) fn notify(&mut self, scope: Scope, label: impl Into<String>) {
+        self.post(scope, NoticeKind::Info, label.into(), Some(3));
+    }
+
+    pub(super) fn notify_saved(&mut self, scope: Scope) {
+        self.post(scope, NoticeKind::Saved, "Saved".into(), Some(3));
+    }
+
+    /// A result or correction that should wait for the user on its own page.
+    pub(super) fn report(&mut self, scope: Scope, text: impl Into<String>) {
+        self.post(scope, NoticeKind::Info, text.into(), None);
+    }
+
+    /// The live message for one owner, if it is the kind the caller draws.
+    pub(super) fn notice_for(
+        &mut self,
+        ctx: &egui::Context,
+        scope: &Scope,
+        kind: NoticeKind,
+    ) -> Option<String> {
+        let now = std::time::Instant::now();
+        self.notice
+            .take_if(|n| n.until.is_some_and(|until| now >= until));
+        let notice = self
+            .notice
+            .as_ref()
+            .filter(|n| &n.scope == scope && n.kind == kind)?;
+        if let Some(until) = notice.until {
+            ctx.request_repaint_after(until.saturating_duration_since(now));
+        }
+        Some(notice.text.clone())
+    }
+
+    /// `announce` names the editor that asked. Background saves stay silent.
+    pub(super) fn save_config(&mut self, announce: Option<Scope>) {
         self.save_after = None;
         let Some(expected) = self.saved_config.as_ref() else {
             self.status = "Saving disabled because the original config could not be loaded".into();
@@ -124,8 +161,8 @@ impl GloSpaceApp {
             Ok(()) => {
                 self.saved_config = Some(self.config.clone());
                 self.save_failed = false;
-                if announce {
-                    self.notify("Saved");
+                if let Some(scope) = announce {
+                    self.notify_saved(scope);
                 }
             }
             Err(error) => {
@@ -318,12 +355,14 @@ impl GloSpaceApp {
         match result {
             Ok(JobValue::FirmwareDiscovery(id, discovery)) => {
                 self.firmware_artifacts.insert(id, discovery);
-                self.status = "Official artifacts discovered; revision/authenticity remain unverified. Flashing unavailable.".into();
+                self.report(Scope::Page(Page::Firmware), "Official artifacts discovered; revision/authenticity remain unverified. Flashing unavailable.");
             }
             Ok(JobValue::FirmwareDownload(id, receipt)) => {
                 self.firmware_downloads.insert(id, receipt);
-                self.status =
-                    "Downloaded for research only. Nothing extracted, executed, or flashed.".into();
+                self.report(
+                    Scope::Page(Page::Firmware),
+                    "Downloaded for research only. Nothing extracted, executed, or flashed.",
+                );
             }
             Ok(JobValue::Devices(mut devices)) => {
                 // Enumeration alone supplies the inventory. Collapse only identical rows.
@@ -416,11 +455,14 @@ impl GloSpaceApp {
                     .insert(device_id.clone(), snapshot.firmware_update);
                 // Firmware jobs may include a slow network check; their old profile
                 // sample is not a newer hardware selection observation.
-                self.status = "Firmware information refreshed".into();
+                self.notify(
+                    Scope::Page(Page::Firmware),
+                    "Firmware information refreshed",
+                );
             }
             Ok(JobValue::Message(message)) => match effect {
                 JobEffect::Tool if sent_settings => {}
-                JobEffect::Tool => self.status = message,
+                JobEffect::Tool => self.report(Scope::Page(Page::Firmware), message),
                 JobEffect::Discover
                 | JobEffect::Refresh { .. }
                 | JobEffect::ReadSelection { .. } => {}

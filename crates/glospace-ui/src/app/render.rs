@@ -30,12 +30,21 @@ impl GloSpaceApp {
                         "Could not read the profile file. Saving and Apply disabled.",
                     );
                 }
-                let now = std::time::Instant::now();
-                if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
-                    self.notice = None;
-                }
+                // Editors draw their own feedback beside the preset it describes.
+                let notice = self.notice_for(
+                    ui.ctx(),
+                    &super::state::Scope::Page(self.page),
+                    super::state::NoticeKind::Info,
+                );
+                let notice = notice.or_else(|| {
+                    self.notice_for(
+                        ui.ctx(),
+                        &super::state::Scope::Page(self.page),
+                        super::state::NoticeKind::Saved,
+                    )
+                });
                 let footer =
-                    self.job_label.is_some() || !self.status.is_empty() || self.notice.is_some();
+                    self.job_label.is_some() || !self.status.is_empty() || notice.is_some();
                 let h = (ui.available_height() - if footer { 40. } else { 12. }).max(160.);
                 super::theme::workspace_frame(ui.visuals()).show(ui, |ui| {
                     self.page_body(ui, h - 28.);
@@ -51,10 +60,14 @@ impl GloSpaceApp {
                             }
                             ui.add(egui::Label::new(&self.status).truncate())
                                 .on_hover_text(&self.status);
-                        } else if let Some((message, until)) = &self.notice {
-                            ui.ctx()
-                                .request_repaint_after(until.saturating_duration_since(now));
-                            ui.label(message);
+                        } else if let Some(message) = &notice {
+                            if self.notice.as_ref().is_some_and(|n| n.until.is_none())
+                                && ui.small_button("×").on_hover_text("Dismiss").clicked()
+                            {
+                                self.notice = None;
+                            }
+                            ui.add(egui::Label::new(message).truncate())
+                                .on_hover_text(message);
                         }
                     });
                 }
@@ -125,7 +138,7 @@ impl eframe::App for GloSpaceApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.save_after.is_some() {
-            self.save_config(false);
+            self.save_config(None);
         }
     }
 }
