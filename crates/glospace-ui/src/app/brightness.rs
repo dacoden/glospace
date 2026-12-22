@@ -1,47 +1,78 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
-//! Translate only user edits. Config, preset and operation fields stay in CORE units.
+//! Offer only brightness and speed values the keyboard can represent. Config,
+//! preset and operation fields stay in CORE units. Opening a page, switching
+//! units or editing another field never rewrites a stored request.
+use super::theme;
 use crate::model::BaseBrightness;
 use eframe::egui;
+
+/// CORE requests and speeds share ceiling steps of five on the wire.
+const FIVES: [u8; 21] = {
+    let mut v = [0; 21];
+    let mut i = 0;
+    while i < v.len() {
+        v[i] = i as u8 * 5;
+        i += 1;
+    }
+    v
+};
 
 pub(super) fn gain(raw: u8) -> u8 {
     BaseBrightness::from_core(raw).map_or(0, BaseBrightness::gain)
 }
 
-pub(super) fn side(ui: &mut egui::Ui, raw: &mut u8) {
-    ui.add(egui::Slider::new(raw, 0..=100).text("Side brightness % (CORE)"));
+/// Requests in one step produce the same report.
+pub(super) fn same_step(a: u8, b: u8) -> bool {
+    a <= 100 && b <= 100 && a.div_ceil(5) == b.div_ceil(5)
 }
 
+fn edit(ui: &mut egui::Ui, raw: &mut u8, shown: u8, values: &[u8], label: &str) -> Option<usize> {
+    if *raw > 100 {
+        ui.label(format!("Invalid {}", label.to_lowercase()));
+        return None;
+    }
+    theme::stepped(ui, shown, values, label)
+}
+
+pub(super) fn side(ui: &mut egui::Ui, raw: &mut u8) {
+    let shown = raw.div_ceil(5) * 5;
+    if let Some(step) = edit(ui, raw, shown, &FIVES, "Side brightness % (CORE)") {
+        *raw = FIVES[step];
+    }
+}
+
+/// Base gain has twenty regular levels: 0, then 10–100 in fives. There is no 5%
+/// level. CORE units expose its twenty-one requests, including the dimmer 100%.
 pub(super) fn base(ui: &mut egui::Ui, raw: &mut u8) {
-    let id = ui.make_persistent_id("core-brightness");
     let core = core_mode(ui);
-    let Ok(before) = BaseBrightness::from_core(*raw) else {
-        ui.label("Invalid brightness");
-        return;
+    let gains: [u8; 20] = std::array::from_fn(|level| gain(FIVES[level]));
+    let (shown, values, label) = if core {
+        (raw.div_ceil(5) * 5, &FIVES[..], "CORE %")
+    } else {
+        (gain(*raw), &gains[..], "Brightness %")
     };
-    // Retain the requested value while dragging across a bin. Merely switching
-    // units or displaying legacy level 20 (gain 71) must never rewrite it.
-    let slider_id = id.with(core);
-    let mut percent = ui
-        .data(|d| d.get_temp::<(u8, u8)>(slider_id))
-        .filter(|&(saved, _)| saved == *raw)
-        .map_or_else(
-            || if core { *raw } else { before.gain() },
-            |(_, value)| value,
-        );
-    let label = if core { "CORE %" } else { "Brightness %" };
-    if ui
-        .add(egui::Slider::new(&mut percent, 0..=100).text(label))
-        .changed()
-    {
-        *raw = if core {
-            percent
-        } else {
-            BaseBrightness::from_gain(percent)
-                .expect("slider in range")
-                .core_percent()
-        };
-        ui.data_mut(|d| d.insert_temp(slider_id, (*raw, percent)));
+    // Level index and CORE step coincide in both lists.
+    if let Some(level) = edit(ui, raw, shown, values, label) {
+        *raw = FIVES[level];
+    }
+}
+
+/// `minimum` is 5 for the built-in palettes and Surmount, 0 for the others.
+pub(super) fn speed(ui: &mut egui::Ui, raw: &mut u8, minimum: u8) {
+    let values = &FIVES[usize::from(minimum.div_ceil(5))..];
+    let shown = raw.div_ceil(5) * 5;
+    if let Some(step) = edit(ui, raw, shown, values, "Speed %") {
+        *raw = values[step];
+    }
+}
+
+/// Speed zero is invalid for palettes. Enter at their slowest supported step.
+pub(super) fn palette_speed(raw: u8) -> u8 {
+    if raw == 0 {
+        5
+    } else {
+        raw
     }
 }
 

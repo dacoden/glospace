@@ -3,7 +3,7 @@
 //! Saved presets are shared library entries. Which entry is open belongs to
 //! a device. Transient selections and generated key tables are not edits.
 use super::{Editor, Preset, PresetLighting};
-use crate::app::synchronization::EditorContext;
+use crate::app::{brightness::same_step, synchronization::EditorContext};
 use glospace_core::model::AppConfig;
 
 impl Editor {
@@ -51,52 +51,67 @@ pub(super) fn equivalent(draft: &Preset, saved: &Preset) -> bool {
     if draft == saved {
         return true;
     }
-    let (Some(a), Some(b)) = (&draft.lighting, &saved.lighting) else {
+    let mut normalized = draft.clone();
+    let mut original = saved.clone();
+    let (Some(a), Some(b)) = (&mut normalized.lighting, &mut original.lighting) else {
         return false;
     };
     if std::mem::discriminant(a) != std::mem::discriminant(b) {
         return false;
     }
-    let mut normalized = draft.clone();
-    let (Some(raw), Some(original)) = (
-        base_level(normalized.lighting.as_mut().unwrap()),
-        base_level(&mut b.clone()).copied(),
-    ) else {
-        return false;
-    };
-    if *raw <= 100 && original <= 100 && raw.div_ceil(5) == original.div_ceil(5) {
-        *raw = original;
+    // Requests inside one hardware step encode identically. Individual key colors
+    // are absent here because each percent scales their RGB bytes.
+    for (a, b) in steps(a).into_iter().zip(steps(b)) {
+        if let (Some(a), Some(b)) = (a, b) {
+            if same_step(*a, *b) {
+                *a = *b;
+            }
+        }
     }
-    &normalized == saved
+    normalized == original
 }
 
-fn base_level(scope: &mut PresetLighting) -> Option<&mut u8> {
+/// Base level, side level and speed, in a fixed order for each scope.
+fn steps(scope: &mut PresetLighting) -> [Option<&mut u8>; 4] {
     use PresetLighting::*;
     match scope {
-        Zones {
-            keybed: Some(color),
+        Zones { keybed, side } => [
+            keybed.as_mut().map(|c| &mut c.brightness),
+            side.as_mut().map(|c| &mut c.brightness),
+            None,
+            None,
+        ],
+        Solid { color } => [Some(&mut color.brightness), None, None, None],
+        LinkedBreathing { color, speed }
+        | Wave1 { color, speed }
+        | Wave2 { color, speed }
+        | SpiralingWave { color, speed }
+        | Matrix2 { color, speed }
+        | Matrix3 { color, speed }
+        | FastRunWithoutTrace { color, speed }
+        | DigitalTimes { color, speed }
+        | Kamehemeha { color, speed }
+        | Pingpong { color, speed }
+        | RippleGraff { color, speed }
+        | PassWithoutTrace { color, speed }
+        | Surmount { color, speed } => [Some(&mut color.brightness), Some(speed), None, None],
+        GloriousMode { brightness, speed }
+        | AcidMode { brightness, speed }
+        | Rainbow { brightness, speed }
+        | HeartbeatSensor { brightness, speed } => [Some(brightness), Some(speed), None, None],
+        StaticComposition {
+            outer,
+            outer_breathing_speed,
+            outer_palette,
+            outer_effect,
             ..
-        }
-        | Solid { color }
-        | LinkedBreathing { color, .. }
-        | Wave1 { color, .. }
-        | Wave2 { color, .. }
-        | SpiralingWave { color, .. }
-        | Matrix2 { color, .. }
-        | Matrix3 { color, .. }
-        | FastRunWithoutTrace { color, .. }
-        | DigitalTimes { color, .. }
-        | Kamehemeha { color, .. }
-        | Pingpong { color, .. }
-        | RippleGraff { color, .. }
-        | PassWithoutTrace { color, .. }
-        | Surmount { color, .. }
-        | StaticComposition { outer: color, .. } => Some(&mut color.brightness),
-        GloriousMode { brightness, .. }
-        | AcidMode { brightness, .. }
-        | Rainbow { brightness, .. }
-        | HeartbeatSensor { brightness, .. } => Some(brightness),
-        Off {} | Zones { keybed: None, .. } | PerKey { .. } => None,
+        } => [
+            Some(&mut outer.brightness),
+            outer_breathing_speed.as_mut(),
+            outer_palette.as_mut().map(|p| &mut p.speed),
+            outer_effect.as_mut().map(|e| &mut e.speed),
+        ],
+        Off {} | PerKey { .. } => [None, None, None, None],
     }
 }
 

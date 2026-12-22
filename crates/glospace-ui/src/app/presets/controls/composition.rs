@@ -201,7 +201,7 @@ pub(super) fn outer_controls(
                 {
                     let settings = OuterPaletteSettings {
                         effect,
-                        speed: speed.max(1),
+                        speed: super::brightness::palette_speed(speed),
                     };
                     (*breathing, *palette, *animation) = (None, Some(settings), None);
                 }
@@ -233,14 +233,14 @@ pub(super) fn outer_controls(
     ui.push_id("outer", |ui| {
         if let Some(p) = palette {
             super::brightness::base(ui, &mut outer.brightness);
-            ui.add(egui::Slider::new(&mut p.speed, 1..=100).text("Speed %"));
+            super::brightness::speed(ui, &mut p.speed, 5);
         } else {
             super::base_color(ui, outer);
             if let Some(speed) = breathing
                 .as_mut()
                 .or_else(|| animation.as_mut().map(|w| &mut w.speed))
             {
-                ui.add(egui::Slider::new(speed, 0..=100).text("Speed %"));
+                super::brightness::speed(ui, speed, 0);
             }
         }
     });

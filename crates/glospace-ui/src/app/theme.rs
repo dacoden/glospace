@@ -149,6 +149,48 @@ pub(super) fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Respo
     response
 }
 
+/// Round typed text up to the next entry, like the report encoder and CLI.
+fn typed(values: &[u8], text: &str) -> Option<usize> {
+    let percent: f64 = text.trim().trim_end_matches('%').trim().parse().ok()?;
+    percent.is_finite().then(|| {
+        values
+            .partition_point(|&v| f64::from(v) < percent)
+            .min(values.len() - 1)
+    })
+}
+
+/// Percentages the keyboard can represent. The slider walks positions in the
+/// list, so pointer, arrow keys and typed text can never select another value.
+/// Returns the chosen position only after an edit. `shown` may lie off the list.
+pub(super) fn stepped(ui: &mut egui::Ui, shown: u8, values: &[u8], label: &str) -> Option<usize> {
+    let last = values.len() - 1;
+    let at = values.partition_point(|&v| v < shown).min(last);
+    // An off-list value sits between two positions until the user edits it.
+    let mut position = if values[at] == shown || at == 0 {
+        at as f64
+    } else {
+        let (low, high) = (f64::from(values[at - 1]), f64::from(values[at]));
+        at as f64 - (high - f64::from(shown)) / (high - low)
+    };
+    let list = values.to_vec();
+    let widget = egui::Slider::new(&mut position, 0. ..=last as f64)
+        .step_by(1.)
+        .smart_aim(false)
+        .clamping(egui::SliderClamping::Edits)
+        .text(label)
+        .custom_formatter(|n, _| {
+            if n.fract() == 0. {
+                values[(n as usize).min(last)].to_string()
+            } else {
+                shown.to_string()
+            }
+        })
+        .custom_parser(move |text| typed(&list, text).map(|i| i as f64));
+    slider(ui, widget)
+        .changed()
+        .then(|| position.round() as usize)
+}
+
 pub(super) fn stage_badge(ui: &mut egui::Ui) {
     let Some(stage) = RELEASE_STAGE else { return };
     let text = ui.painter().layout_no_wrap(
@@ -175,6 +217,32 @@ pub(super) fn stage_badge(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_percentages_land_on_a_supported_step() {
+        let gains = [0, 10, 15, 20, 85, 90, 95, 100];
+        for (text, expected) in [
+            ("0", 0),
+            ("1", 10),
+            ("5", 10),
+            ("11 %", 15),
+            ("86", 90),
+            ("90%", 90),
+            ("-4", 0),
+            ("400", 100),
+        ] {
+            assert_eq!(
+                typed(&gains, text).map(|i| gains[i]),
+                Some(expected),
+                "{text}"
+            );
+        }
+        // Palettes and Surmount have no zero speed.
+        assert_eq!(typed(&[5, 10, 15], "0"), Some(0));
+        for text in ["", "fast", "NaN", "inf"] {
+            assert_eq!(typed(&gains, text), None, "{text}");
+        }
+    }
 
     fn contrast(a: Color32, b: Color32) -> f32 {
         let l = |c| {

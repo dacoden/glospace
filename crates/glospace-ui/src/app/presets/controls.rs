@@ -124,7 +124,7 @@ pub(super) fn single_color(
 }
 pub(super) fn options_for(color: Color, speed: u8) -> [(&'static str, PresetLighting); 19] {
     let brightness = color.brightness;
-    let rate = speed.max(1);
+    let rate = brightness::palette_speed(speed);
     [
         (
             "Solid",
@@ -305,14 +305,14 @@ fn lighting_controls(ui: &mut egui::Ui, preset: &mut Preset, default_color: Colo
                 | PresetLighting::Rainbow { brightness, speed }
                 | PresetLighting::HeartbeatSensor { brightness, speed } => {
                     brightness::base(ui, brightness);
-                    ui.add(egui::Slider::new(speed, 1..=100).text("Speed %"));
+                    brightness::speed(ui, speed, 5);
                 }
                 PresetLighting::Surmount {
                     color: choice,
                     speed,
                 } => {
                     base_color(ui, choice);
-                    ui.add(egui::Slider::new(speed, 1..=100).text("Speed %"));
+                    brightness::speed(ui, speed, 5);
                 }
                 PresetLighting::LinkedBreathing {
                     color: choice,
@@ -363,7 +363,7 @@ fn lighting_controls(ui: &mut egui::Ui, preset: &mut Preset, default_color: Colo
                     speed,
                 } => {
                     base_color(ui, choice);
-                    ui.add(egui::Slider::new(speed, 0..=100).text("Speed %"));
+                    brightness::speed(ui, speed, 0);
                 }
                 PresetLighting::Zones { keybed, side } => {
                     ui.collapsing("Solid options", |ui| {
