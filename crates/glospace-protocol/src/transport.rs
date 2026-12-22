@@ -10,7 +10,7 @@ use hidapi::{DeviceInfo, HidApi, HidDevice};
 use std::ffi::CString;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupportedDevice {
@@ -210,6 +210,61 @@ impl GmmkDevice {
         self.journal
             .restrict_solid(expected.qualification(observation))
             .map_err(|e| e.to_string())
+    }
+
+    /// Candidate release path for one shared Solid. Needs the reviewed labels
+    /// on this connection, the expected active pair and a settled save. Any
+    /// other outcome after submission stays a durable stop. One report, no
+    /// retry, no follow-up. `observe` receives classified events, never keys.
+    pub fn submit_settled_solid(
+        &self,
+        pair: (u8, u8),
+        expected: crate::solid::SharedSolid,
+        mut observe: impl FnMut(crate::supervised::PassiveReport),
+    ) -> Result<(), String> {
+        use crate::solid::{SaveDecision, SaveWindow};
+        use crate::supervised::PassiveReport;
+        crate::require_manual_configuration()?;
+        let text = |e: GmmkError| e.to_string();
+        if self.version_evidence().map_err(text)? != crate::VersionEvidence::SupportPackageMatch {
+            return Err("Reviewed firmware labels not observed on this connection".into());
+        }
+        let input = self
+            .visualization_device
+            .as_ref()
+            .ok_or_else(|| text(GmmkError::VisualizationInterfaceNotFound))?;
+        let mut read = |wait: Duration| {
+            let mut raw = [0; 64];
+            let wait = wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+            let length = input
+                .read_timeout(&mut raw, wait)
+                .map_err(|e| e.to_string())?;
+            let report = (length > 0).then(|| PassiveReport::classify(&raw[..length]));
+            if let Some(report) = report.filter(|r| !matches!(r, PassiveReport::OtherReport(_))) {
+                observe(report);
+            }
+            Ok((Instant::now(), report))
+        };
+        self.submit(crate::Target::Pair(pair.0, pair.1), || {
+            let response = self.get_profile().map_err(text)?;
+            if response.len() != 65 || Self::parse_profile_response(&response).ok() != Some(pair) {
+                return Err("Active profile and layer differ from the request".into());
+            }
+            self.restrict_to_shared_solid(expected)?;
+            self.journal.require_settling();
+            // After the pair check, so a switch in between ends the attempt.
+            let mut window = SaveWindow::open(Instant::now());
+            if window.run(Instant::now(), &mut read)? != SaveDecision::Submit {
+                return Err("No quiet interval before submission".into());
+            }
+            self.send_feature(expected.payload()).map_err(text)?;
+            window.submitted(Instant::now());
+            match window.run(Instant::now(), &mut read)? {
+                SaveDecision::Settled(settled) => self.journal.settle(settled),
+                _ => return Err("Save not seen to settle".into()),
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn send_query(&self, payload: &[u8; 64]) -> Result<(), GmmkError> {

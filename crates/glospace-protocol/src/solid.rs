@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One base report preserving override tables. No device I/O, authorization
 //! token or sender. A matching payload never establishes what is on a board.
-use crate::{lighting::prepare_solid_lighting_payload, GmmkError, VersionEvidence};
+use crate::{
+    lighting::prepare_solid_lighting_payload, supervised::PassiveReport, GmmkError, VersionEvidence,
+};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedSolid([u8; 64]);
@@ -18,22 +21,16 @@ impl SharedSolid {
         &self.0
     }
 
-    /// The release evidence ledger has no qualified entry. A future entry
-    /// must cover the board (or an equivalent family), not just version labels.
+    /// The release evidence ledger has no qualified entry. The endpoint check
+    /// already limits the board: the vendor assigns this product ID to the
+    /// wired ISO 75% model alone, and the report contains no key index.
     pub fn qualification(self, observed: VersionEvidence) -> SolidQualification {
         SolidQualification {
             operation: self,
             observed,
             missing: match observed {
-                VersionEvidence::SupportPackageMatch => {
-                    &[Gap::Variant, Gap::Retirement, Gap::StorageRecovery]
-                }
-                _ => &[
-                    Gap::Revision,
-                    Gap::Variant,
-                    Gap::Retirement,
-                    Gap::StorageRecovery,
-                ],
+                VersionEvidence::SupportPackageMatch => &[Gap::Retirement, Gap::StorageRecovery],
+                _ => &[Gap::Revision, Gap::Retirement, Gap::StorageRecovery],
             },
         }
     }
@@ -41,9 +38,11 @@ impl SharedSolid {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
+    /// This connection has not reported the reviewed firmware labels.
     Revision,
-    Variant,
+    /// No [`SaveWindow`] has been observed on a keyboard for this report.
     Retirement,
+    /// No reviewed way out of a stop, or accepted statement of the stock risk.
     StorageRecovery,
 }
 
@@ -123,50 +122,126 @@ mod tests {
                 q.missing().contains(&Gap::Revision),
                 observation != SupportPackageMatch
             );
-            for g in [Gap::Variant, Gap::Retirement, Gap::StorageRecovery] {
+            for g in [Gap::Retirement, Gap::StorageRecovery] {
                 assert!(q.missing().contains(&g));
             }
         }
     }
 }
 
-/// Replay previously classified evidence. Ordering is host observation order.
-/// An apparently clean pair could still be queued traffic from a different
-/// operation. There is deliberately no "ready" outcome.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProcessingTrace {
-    #[default]
-    BeforeSubmission,
-    AwaitingStart,
-    AwaitingEnd,
-    PairObserved,
-    ConflictingTraffic,
+/// Proof that one submitted save was seen to start, end and stay quiet. Only
+/// [`SaveWindow`] creates it. It says nothing about the stored bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SaveSettled(());
+
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveDecision {
+    Wait(Duration),
+    /// Quiet before submission. Nothing has been sent yet.
+    Submit,
+    Settled(SaveSettled),
+    Stop(&'static str),
 }
 
-impl ProcessingTrace {
-    pub fn submitted(&mut self) {
-        *self = match self {
-            Self::BeforeSubmission => Self::AwaitingStart,
-            _ => Self::ConflictingTraffic,
-        };
+#[derive(Debug, PartialEq, Eq)]
+enum Phase {
+    Baseline,
+    Ready,
+    AwaitStart,
+    AwaitEnd,
+    Settling,
+    Closed,
+}
+
+/// When may the next command follow one shared Solid? Requires exclusive use,
+/// a quiet input before submission, then exactly one start, one end and a
+/// quiet margin. The markers carry no identifier, so a second pair, a selector
+/// change or any other vendor event ends the attempt.
+///
+/// The limits only bound waiting. No duration here implies a finished save.
+#[derive(Debug)]
+pub struct SaveWindow {
+    phase: Phase,
+    deadline: Instant,
+}
+
+impl SaveWindow {
+    const QUIET: Duration = Duration::from_secs(1);
+    const START_LIMIT: Duration = Duration::from_secs(2);
+    const END_LIMIT: Duration = Duration::from_secs(30);
+
+    pub fn open(now: Instant) -> Self {
+        Self {
+            phase: Phase::Baseline,
+            deadline: now + Self::QUIET,
+        }
     }
 
-    pub fn observe(&mut self, report: crate::supervised::PassiveReport) {
-        use crate::supervised::PassiveReport::{StatusEnd, StatusStart};
-        *self = match (*self, report) {
-            (Self::AwaitingStart, StatusStart) => Self::AwaitingEnd,
-            (Self::AwaitingEnd, StatusEnd) => Self::PairObserved,
-            _ => Self::ConflictingTraffic,
+    /// Call once the single report has been sent.
+    pub fn submitted(&mut self, now: Instant) {
+        self.phase = match self.phase {
+            Phase::Ready => Phase::AwaitStart,
+            _ => Phase::Closed,
         };
+        self.deadline = now + Self::START_LIMIT;
     }
 
-    pub fn unresolved(self) -> &'static str {
-        match self {
-            Self::BeforeSubmission => "No host submission recorded",
-            Self::AwaitingStart => "No processing start observed",
-            Self::AwaitingEnd => "No processing end observed",
-            Self::PairObserved => "Processing pair observed. Attribution and retirement unproven",
-            Self::ConflictingTraffic => "Unexpected or out-of-order traffic",
+    /// `None` is an empty passive read. Only that can end a quiet interval.
+    pub fn advance(&mut self, now: Instant, input: Option<PassiveReport>) -> SaveDecision {
+        use Phase::*;
+        use SaveDecision::*;
+        let phase = std::mem::replace(&mut self.phase, Closed);
+        if matches!(phase, Ready | Closed) {
+            return Stop("Save window is not open");
+        }
+        let late = now >= self.deadline;
+        self.phase = match (phase, input) {
+            // Typing and media keys start no save. Never treat them as quiet.
+            (phase @ (Baseline | Settling), Some(PassiveReport::OtherReport(_))) => phase,
+            (AwaitStart, None | Some(PassiveReport::OtherReport(_))) if late => {
+                return Stop("No processing start observed")
+            }
+            (AwaitEnd, None | Some(PassiveReport::OtherReport(_))) if late => {
+                return Stop("No processing end observed")
+            }
+            (phase, Some(PassiveReport::OtherReport(_))) => phase,
+            (Baseline, None) if late => {
+                self.phase = Ready;
+                return Submit;
+            }
+            (Settling, None) if late => return Settled(SaveSettled(())),
+            (phase, None) => phase,
+            (AwaitStart, Some(PassiveReport::StatusStart)) if !late => {
+                self.deadline = now + Self::END_LIMIT;
+                AwaitEnd
+            }
+            (AwaitEnd, Some(PassiveReport::StatusEnd)) if !late => {
+                self.deadline = now + Self::QUIET;
+                Settling
+            }
+            (Baseline, Some(_)) => return Stop("Keyboard activity before submission"),
+            _ => return Stop("Unexpected or late keyboard activity during the save"),
+        };
+        Wait(self.deadline.saturating_duration_since(now))
+    }
+
+    /// Read until a decision other than waiting. The reader supplies the time
+    /// of each receipt and never sends anything.
+    pub(crate) fn run(
+        &mut self,
+        mut now: Instant,
+        mut read: impl FnMut(Duration) -> Result<(Instant, Option<PassiveReport>), String>,
+    ) -> Result<SaveDecision, String> {
+        let mut wait = self.deadline.saturating_duration_since(now);
+        loop {
+            let input;
+            (now, input) = read(wait)?;
+            match self.advance(now, input) {
+                SaveDecision::Wait(left) => wait = left,
+                SaveDecision::Stop(reason) => return Err(reason.into()),
+                decision => return Ok(decision),
+            }
         }
     }
 }

@@ -197,6 +197,8 @@ pub(crate) struct Journal {
     poisoned: Cell<bool>,
     last_selector: Cell<Option<Target>>,
     solid: Cell<Option<crate::solid::SolidQualification>>,
+    /// Host completion alone must not finish this transaction.
+    unsettled: Cell<bool>,
     _domain: ProcessLock,
     state_lock: Option<File>,
 }
@@ -261,6 +263,7 @@ impl Journal {
             poisoned: Cell::new(false),
             last_selector: Cell::new(None),
             solid: Cell::new(None),
+            unsettled: Cell::new(false),
             _domain: lock,
             state_lock,
             durable: Cell::new(durable),
@@ -346,6 +349,15 @@ impl Journal {
         }
         self.solid.set(Some(solid));
         Ok(())
+    }
+
+    /// Host success then leaves a stop unless the save was seen to settle.
+    pub fn require_settling(&self) {
+        self.unsettled.set(true);
+    }
+
+    pub fn settle(&self, _: crate::solid::SaveSettled) {
+        self.unsettled.set(false);
     }
 
     pub fn before_send(&self, payload: &[u8]) -> Result<(), GmmkError> {
@@ -457,8 +469,11 @@ impl Journal {
             }
         }
         let _guard = Guard(self);
-        let result = action();
+        let mut result = action();
         self.target.set(None);
+        if self.unsettled.take() {
+            result = result.and(Err("Host commands sent, save not seen to settle.".into()));
+        }
         let Some(record) = self.record.take() else {
             return result.and(Err("No mutating command submitted".into()));
         };
@@ -547,12 +562,8 @@ mod tests {
             }
             j.after_send().unwrap();
             if stage == "settling" {
-                use crate::{solid::ProcessingTrace, supervised::PassiveReport::*};
-                let mut trace = ProcessingTrace::default();
-                trace.submitted();
-                trace.observe(StatusStart);
-                trace.observe(StatusEnd);
-                assert_eq!(trace, ProcessingTrace::PairObserved);
+                // Killed while waiting for the processing pair.
+                j.require_settling();
                 std::process::exit(42);
             }
             if stage == "verification" {
@@ -836,36 +847,49 @@ mod tests {
     }
 
     #[test]
-    fn neither_visual_success_nor_a_processing_pair_can_finish_a_qualification() {
-        use crate::{solid::ProcessingTrace, supervised::PassiveReport::*, VersionEvidence};
-        for statuses in [
-            vec![],
-            vec![StatusStart],
-            vec![StatusStart, StatusEnd],
-            vec![StatusEnd],
+    fn host_success_alone_never_completes_a_save_that_must_settle() {
+        use crate::{solid::*, supervised::PassiveReport::*};
+        let ms = std::time::Duration::from_millis;
+        for (reports, settles) in [
+            (vec![], false),
+            (vec![StatusStart], false),
+            (vec![StatusEnd], false),
+            (vec![StatusStart, StatusEnd], true),
+            (vec![StatusStart, StatusEnd, StatusStart], false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let j = client(tmp.path(), true).unwrap();
-            let failure = j
-                .run(Target::Pair(0, 0), || {
-                    observed(&j, 0, 0);
-                    let assessment = solid().qualification(VersionEvidence::SupportPackageMatch);
-                    j.restrict_solid(assessment).unwrap();
-                    j.before_send(solid().payload()).unwrap();
-                    j.after_send().unwrap();
-                    let mut trace = ProcessingTrace::default();
-                    trace.submitted();
-                    for report in statuses {
-                        trace.observe(report);
-                    }
-                    // A visual match supplies no additional ordering. End this
-                    // synthetic qualification explicitly at its unresolved fence.
-                    Err::<(), _>(trace.unresolved().to_owned())
-                })
-                .unwrap_err();
-            assert!(failure.contains(STOP));
-            assert_eq!(load(&j.file).unwrap().unwrap().phase, Phase::Ambiguous);
-            assert!(admit(&j.file).is_err());
+            let result = j.run(Target::Pair(0, 0), || {
+                observed(&j, 0, 0);
+                j.restrict_solid(
+                    solid().qualification(crate::VersionEvidence::SupportPackageMatch),
+                )
+                .unwrap();
+                j.require_settling();
+                let t = std::time::Instant::now();
+                let mut window = SaveWindow::open(t);
+                assert_eq!(window.advance(t + ms(1000), None), SaveDecision::Submit);
+                j.before_send(solid().payload()).unwrap();
+                j.after_send().unwrap();
+                window.submitted(t + ms(2000));
+                for r in reports {
+                    let _ = window.advance(t + ms(2100), Some(r));
+                }
+                // The caller swallows every other outcome and reports success.
+                if let SaveDecision::Settled(done) = window.advance(t + ms(40_000), None) {
+                    j.settle(done);
+                }
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), settles);
+            let expected = if settles {
+                Phase::Completed
+            } else {
+                assert!(result.unwrap_err().contains("not seen to settle"));
+                Phase::Ambiguous
+            };
+            assert_eq!(load(&j.file).unwrap().unwrap().phase, expected);
+            assert_eq!(admit(&j.file).is_err(), !settles);
         }
     }
 

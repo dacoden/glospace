@@ -14,4 +14,15 @@ These proposals are for offline work. P1 blocks its own hardware capability, P2 
 | P2 · testing, help wanted · Extend device-free contributor testing | [Preview check](../scripts/check-preview.sh) and [CLI tests](../crates/glospace-cli/tests/safe_commands.rs) run without a board. Which caller regressions could escape? | Add one failing synthetic case and a regression covering policy, configuration compatibility or crash handling. Reproduce in a clean Linux build without exposing HID devices, user files or secrets. |
 | P3 · compatibility · Document additional hardware variants | [Endpoint checks](../crates/glospace-protocol/src/transport.rs) and [key map](../crates/glospace-core/src/keymap.rs) qualify only a narrow target. What differs on a specific variant? | Supply cited identifiers and synthetic layout/ambiguity tests. Record unknowns. Do not extend the allowlist or assume protocol equivalence. |
 
+## Assessment, 2026-12-22
+
+For the first four issues and for shared Solid only. The remote issues are unchanged. No writer is enabled.
+
+| Issue | Result | Still open |
+|---|---|---|
+| Solid without clearing overrides | Ready to close. Plans that clear, pair, mix or replace are rejected in tests. | Nothing offline |
+| Versions and variants | Sufficient for Solid. The vendor gives this layout its own product ID, and a session without the reviewed versions stays ineligible. | Reported versions do not prove installed bytes. Operations that address keys need their own argument. |
+| Transaction readiness | The [save window](../crates/glospace-protocol/src/solid.rs) and journal rule are tested. Host success alone can no longer finish that path. | One supervised observation of a real save |
+| Interrupted saves | Most of the rebuild leaves an erased record that startup is designed to detect. Expected result: a settings reset. | Behavior when power fails inside an erase or the last write, a way out of a stop and disclosure |
+
 For a first contribution, start with a synthetic CLI rejection test in issue 8 or document one unconfirmed identifier in issue 9. See the [roadmap](ROADMAP.md) for dependent work.

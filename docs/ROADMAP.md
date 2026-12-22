@@ -8,14 +8,19 @@ The first release targets local editing and observation on the [wired ISO model]
 
 Prioritize **one shared Solid base change that retains existing overrides**. A base edit can affect both strips and the badge. Existing overrides can mask its appearance. A different Solid workflow also clears modes. The latter is excluded. One outbound setter can still schedule storage work across the 14 logical groups that hold lighting, selectors and other settings.
 
-See the [shared Solid contract and fault cases](SHARED-SOLID.md) for what is implemented offline. Before considering a writer, establish all of the following.
+See the [shared Solid contract and fault cases](SHARED-SOLID.md) for what is implemented offline. Before considering a writer, complete the following.
 
-1. Bind an unambiguous supported variant and reported revision to the active connection and context. Seek existing public model evidence or a redacted revision record. Reported versions alone cannot authenticate a build.
-2. Establish when a subsequent command is safe. Seek a documented readiness condition or a pre-existing, revision-attributable trace that relates a status to retirement. A successful host transfer, pacing delay or selector notification alone is insufficient.
-3. Bound interruption consequences for the shared settings bank. Seek supported recovery guidance or independently reviewed evidence on selector integrity and preservation of factory information. Do not interrupt a working keyboard.
-4. Test plan admission and rejection across clients offline. A future separately authorized comparison would need a known original base, a visible retained override, independent input and a conditional inverse only after unambiguous completion. No active trial is part of this release.
+The [2026-12-22 review](ALPHA-ISSUES.md#assessment-2026-12-22) judged the remaining risk against an ordinary color change, not against a firmware update.
 
-Review Off, linked Breathing and each single-base effect separately after that. Clearing or replacing overrides, composition and Performance remain separate decisions.
+1. **Device.** Done for Solid. The product ID belongs to one model and layout, the reported versions must match on the same connection and the report has no key index.
+2. **Next command.** The rule exists offline: quiet, one report, exactly one start and end, quiet again. Anything else stops. It needs one supervised observation on a real keyboard.
+3. **Interruption.** The likely result is a reset of settings, which can include bindings and macros. A small risk shared with every stock save remains unmeasured. Users must be told before the first Apply. Do not interrupt a working keyboard.
+4. **Way out of a stop.** A missed marker must not block a healthy keyboard forever. Design and review a deliberate, operation-specific release. No timer or automatic clearing.
+5. **Narrow admission.** One policy entry for this one operation across the app, CLI and library, with rejection tests, then an owner decision.
+
+No active trial is part of this release and nothing here authorizes one.
+
+Off, linked Breathing and the other single-report effects use the same request and save, so they follow after a check of each encoder. Clearing or replacing overrides, composition and Performance remain separate decisions.
 
 ## Other work
 

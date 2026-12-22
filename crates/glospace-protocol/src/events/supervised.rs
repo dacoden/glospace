@@ -39,7 +39,7 @@ impl PassiveReport {
         Ok(kind)
     }
 
-    fn classify(raw: &[u8]) -> Self {
+    pub(crate) fn classify(raw: &[u8]) -> Self {
         match raw {
             [5, 1, _, _] | [6, 5, 1, _, _] => match parse_profile_event(raw) {
                 Some((p, l)) => Self::Profile(p, l),
