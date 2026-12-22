@@ -9,6 +9,60 @@ pub type Keys = BTreeSet<String>;
 pub type Strip = [[u8; 3]; 6];
 pub const DARK: Color32 = Color32::from_rgb(44, 49, 60);
 const PURPLE: Color32 = Color32::from_rgb(191, 152, 255);
+const LIGHT_INK: Color32 = Color32::from_rgb(236, 239, 245);
+
+/// Lit keys keep black lettering in every hue. The strongest channel decides, so a
+/// blue row and a yellow row at full level agree and a color cycle does not flicker
+/// between inks. Half-lit reds and blues are nearly black, so they switch later.
+fn takes_black(fill: Color32) -> bool {
+    let level = fill.r().max(fill.g()).max(fill.b());
+    level >= 190 || (level >= 140 && luminance(fill.into()) >= 0.085)
+}
+
+fn luminance(c: egui::Rgba) -> f32 {
+    0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+}
+
+/// Deep blue and violet are vivid but too dark for black ink. Raise just the drawn
+/// cap to a readable luminance, keeping its hue. Stored colors, the swatch and the
+/// light strips are unaffected.
+fn readable(fill: Color32, amount: f32) -> Color32 {
+    const FLOOR: f32 = 0.135;
+    let color = egui::Rgba::from(fill);
+    let missing = FLOOR - luminance(color);
+    if missing <= 0. || amount <= 0. {
+        return fill;
+    }
+    // Mixing with white in linear light raises luminance by t * (1 - luminance).
+    let t = missing / (1. - luminance(color)) * amount;
+    Color32::from(color * (1. - t) + egui::Rgba::WHITE * t)
+}
+
+/// Ink for text and icons. Every mark is drawn through here so letters, arrows
+/// and the badge cannot drift apart.
+struct Ink<'a> {
+    painter: &'a egui::Painter,
+    color: Color32,
+}
+impl Ink<'_> {
+    fn line(&self, segment: [egui::Pos2; 2], width: f32) {
+        self.painter
+            .line_segment(segment, Stroke::new(width, self.color));
+    }
+    fn arrow(&self, from: egui::Pos2, dir: egui::Vec2, width: f32) {
+        self.painter
+            .arrow(from, dir, Stroke::new(width, self.color));
+    }
+    fn text(&self, pos: egui::Pos2, label: &str, size: f32) {
+        self.painter.text(
+            pos,
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::proportional(size),
+            self.color,
+        );
+    }
+}
 
 struct Cap {
     def: &'static KeyDef,
@@ -288,8 +342,8 @@ impl Board {
         painter.rect(
             self.response.rect,
             10.,
-            Color32::from_rgb(19, 22, 28),
-            Stroke::new(1., Color32::from_gray(74)),
+            crate::app::BOARD,
+            Stroke::new(1., Color32::from_rgb(65, 73, 86)),
             StrokeKind::Inside,
         );
         for (s, x) in [-0.32, 16.41].into_iter().enumerate() {
@@ -319,11 +373,17 @@ impl Board {
             let selected = keys.contains(def.logical_id);
             let top = self.rect(cap.top);
             let foot = cap.foot.map(|r| self.rect(r));
-            let linear = egui::Rgba::from(fill);
-            let ink = if 0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b() > 0.179 {
-                Color32::BLACK
-            } else {
-                Color32::WHITE
+            // Fade briefly when a cap crosses between lit and unlit. A settled
+            // color always has fully black or fully light lettering.
+            let shade = ui.ctx().animate_bool_with_time(
+                self.response.id.with(def.logical_id),
+                takes_black(fill),
+                0.12,
+            );
+            let fill = readable(fill, shade);
+            let ink = Ink {
+                painter: &painter,
+                color: LIGHT_INK.lerp_to_gamma(Color32::BLACK, shade),
             };
             let edge = if selected {
                 Stroke::new(2.5, PURPLE)
@@ -366,27 +426,17 @@ impl Board {
                 _ => None,
             };
             if let Some(dir) = arrow {
-                painter.arrow(
-                    top.center() - dir * u * 0.19,
-                    dir * u * 0.38,
-                    Stroke::new(1.7, ink),
-                );
+                ink.arrow(top.center() - dir * u * 0.19, dir * u * 0.38, 1.7);
             } else if matches!(def.logical_id, "Backspace" | "Tab") {
                 let tab = def.logical_id == "Tab";
                 let y = top.center().y;
                 let x = top.center().x;
                 let start = if tab { x - 0.32 * u } else { x + 0.38 * u };
                 let end = if tab { x + 0.26 * u } else { x - 0.38 * u };
-                let stroke = Stroke::new(1.6, ink);
-                painter.arrow(pos2(start, y), vec2(end - start, 0.), stroke);
+                ink.arrow(pos2(start, y), vec2(end - start, 0.), 1.6);
                 if tab {
-                    painter.line_segment(
-                        [
-                            pos2(end + 0.05 * u, y - 0.17 * u),
-                            pos2(end + 0.05 * u, y + 0.17 * u),
-                        ],
-                        stroke,
-                    );
+                    let x = end + 0.05 * u;
+                    ink.line([pos2(x, y - 0.17 * u), pos2(x, y + 0.17 * u)], 1.6);
                 }
             } else if def.logical_id == "Badge" {
                 let c = top.center();
@@ -398,22 +448,16 @@ impl Board {
                     c + vec2(0., r),
                 ];
                 for i in 0..4 {
-                    painter.line_segment([diamond[i], diamond[(i + 1) % 4]], Stroke::new(1.6, ink));
+                    ink.line([diamond[i], diamond[(i + 1) % 4]], 1.6);
                 }
             } else {
-                painter.text(
-                    top.min + vec2(0.10 * u, 0.08 * u),
-                    egui::Align2::LEFT_TOP,
-                    label,
-                    egui::FontId::proportional(size),
-                    ink,
-                );
+                ink.text(top.min + vec2(0.10 * u, 0.08 * u), label, size);
             }
             if selected {
                 painter.circle_filled(top.right_bottom() - vec2(7., 8.), 4., Color32::BLACK);
                 painter.circle_filled(top.right_bottom() - vec2(7., 8.), 3., PURPLE);
             } else if mark {
-                painter.circle_filled(top.right_bottom() - vec2(6., 7.), 2., ink);
+                painter.circle_filled(top.right_bottom() - vec2(6., 7.), 2., ink.color);
             }
         }
         if let Some(area) = self.drag {
@@ -431,6 +475,35 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legends_are_black_on_every_lit_hue_and_light_on_dim_keys() {
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (luminance(a.into()) + 0.05, luminance(b.into()) + 0.05);
+            (a / b).max(b / a)
+        };
+        for hue in 0..360 {
+            for value in [0.6, 0.8, 1.] {
+                let lit: Color32 = egui::ecolor::Hsva::new(hue as f32 / 360., 1., value, 1.).into();
+                assert!(takes_black(lit) || value < 0.8, "every vivid hue is black");
+                if takes_black(lit) {
+                    assert!(
+                        contrast(readable(lit, 1.), Color32::BLACK) >= 3.6,
+                        "{lit:?}"
+                    );
+                } else {
+                    assert!(contrast(lit, LIGHT_INK) >= 3., "{lit:?}");
+                }
+            }
+        }
+        for dark in [DARK, Color32::BLACK, Color32::from_rgb(90, 0, 20)] {
+            assert!(!takes_black(dark) && contrast(dark, LIGHT_INK) >= 7.);
+        }
+        // Colors that already carry black ink are drawn exactly as chosen.
+        for vivid in [Color32::RED, Color32::GREEN, Color32::from_rgb(0, 152, 230)] {
+            assert_eq!(readable(vivid, 1.), vivid);
+        }
+    }
+
     #[test]
     fn iso_return_and_switches_are_single_distinct_targets() {
         let keys = geometry(KeyboardLayout::Iso);

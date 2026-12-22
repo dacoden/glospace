@@ -482,9 +482,8 @@ fn edit(ui: &mut Ui, preset: &mut Preset, board: &Board, selected: &Keys) {
                 set = true;
             }
             let rgb = super::rgb(ui, &mut color);
-            let brightness = ui
-                .add(egui::Slider::new(&mut level, 0..=100).text("Peak %"))
-                .changed();
+            let brightness =
+                theme::slider(ui, egui::Slider::new(&mut level, 0..=100).text("Peak %")).changed();
             (rgb, brightness)
         })
         .inner;

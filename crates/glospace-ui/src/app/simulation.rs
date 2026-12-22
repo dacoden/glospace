@@ -172,6 +172,19 @@ impl GloSpaceApp {
     }
 }
 
+/// Inventory row for tests that only draw. The path cannot be opened.
+pub(super) fn descriptor() -> DeviceDescriptor {
+    DeviceDescriptor {
+        id: "fixture".into(),
+        path: "fixture://art".into(),
+        name: "Glorious GMMK 3 PRO HE 75%".into(),
+        vendor_id: 0x342d,
+        product_id: 0xe3f0,
+        device_type: "keyboard".into(),
+        layout: "ISO".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

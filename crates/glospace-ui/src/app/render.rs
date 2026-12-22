@@ -1,35 +1,13 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
 use super::{GloSpaceApp, Page};
-use eframe::egui::{self, Color32};
+use eframe::egui;
 
 impl GloSpaceApp {
     pub(super) fn workspace(&mut self, ui: &mut egui::Ui) {
         let preferences = self.config.preferences;
         super::views::settings::presentation(ui, preferences);
-        let dark = ui.visuals().dark_mode;
-        let style = ui.style_mut();
-        style.spacing.item_spacing = egui::vec2(9., if preferences.compact { 4. } else { 7. });
-        style.spacing.button_padding = egui::vec2(10., if preferences.compact { 3. } else { 6. });
-        style.spacing.interact_size.y = if preferences.compact { 24. } else { 29. };
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
-        if dark {
-            style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(195, 202, 216);
-            style.visuals.panel_fill = Color32::from_rgb(23, 26, 33);
-            style.visuals.faint_bg_color = Color32::from_rgb(32, 36, 45);
-            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(45, 50, 62);
-            style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(45, 50, 62);
-            style.visuals.selection.bg_fill = Color32::from_rgb(53, 76, 108);
-            style.visuals.selection.stroke.color = Color32::from_rgb(167, 223, 248);
-        }
+        ui.set_style(ui.ctx().global_style());
         let margin = ((ui.available_width() - 1040.) / 2.).max(14.);
         ui.painter()
             .rect_filled(ui.max_rect(), 0., ui.visuals().panel_fill);
@@ -45,7 +23,7 @@ impl GloSpaceApp {
                 ui.set_width((ui.available_width() - margin).max(340.));
                 ui.spacing_mut().item_spacing.x = 9.;
                 self.context_bar(ui);
-                ui.separator();
+                ui.add_space(3.);
                 if self.saved_config.is_none() {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
@@ -59,13 +37,9 @@ impl GloSpaceApp {
                 let footer =
                     self.job_label.is_some() || !self.status.is_empty() || self.notice.is_some();
                 let h = (ui.available_height() - if footer { 40. } else { 12. }).max(160.);
-                egui::Frame::new()
-                    .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(13)
-                    .corner_radius(10)
-                    .show(ui, |ui| {
-                        self.page_body(ui, h - 26.);
-                    });
+                super::theme::workspace_frame(ui.visuals()).show(ui, |ui| {
+                    self.page_body(ui, h - 28.);
+                });
                 if footer {
                     ui.horizontal(|ui| {
                         if let Some(label) = &self.job_label {

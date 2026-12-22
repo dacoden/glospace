@@ -52,7 +52,8 @@ fn changes(ui: &mut Ui, values: &[&Settings]) -> Edit {
         } else {
             label.into()
         });
-        ui.add(
+        crate::app::theme::slider(
+            ui,
             egui::Slider::new(&mut v, 0.1..=max)
                 .step_by(0.1)
                 .suffix(" mm"),

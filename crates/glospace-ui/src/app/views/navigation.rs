@@ -1,6 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
-use super::super::{GloSpaceApp, Page};
+use super::super::{theme, GloSpaceApp, Page};
 use eframe::egui::{self, RichText};
 
 impl GloSpaceApp {
@@ -11,13 +11,16 @@ impl GloSpaceApp {
             self.page = Page::Overview;
         }
         ui.horizontal_top(|ui| {
-            ui.add_space(margin - ui.spacing().item_spacing.x);
+            ui.add_space(margin);
             let width = (ui.available_width() - 72.).max(80.);
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 30.),
                 egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                 |ui| {
                     ui.label(RichText::new("GloSpace").size(21.).strong());
+                    ui.add_space(-2.);
+                    theme::stage_badge(ui);
+                    ui.add_space(4.);
                     if connected {
                         for (page, label) in Page::DEVICE_PAGES {
                             ui.selectable_value(&mut self.page, page, label);
@@ -46,9 +49,6 @@ impl GloSpaceApp {
                 }
             });
         });
-        if !glospace_core::MANUAL_CONFIGURATION {
-            ui.small(glospace_core::OBSERVATION_ONLY);
-        }
         if old != self.page {
             self.cancel_consent();
         }

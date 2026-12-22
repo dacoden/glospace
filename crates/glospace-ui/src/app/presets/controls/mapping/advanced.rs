@@ -158,14 +158,14 @@ impl Form {
             ui.label("First threshold");
             // Display the effective step. Rendering an imported sub-step must never edit it.
             let mut step = (self.threshold + 5) / 10;
-            if ui
-                .add(
-                    egui::Slider::new(&mut step, 5..=25)
-                        .custom_formatter(|n, _| format!("{:.1}", n / 10.))
-                        .custom_parser(|s| s.parse::<f64>().ok().map(|mm| (mm * 10.).round()))
-                        .suffix(" mm"),
-                )
-                .changed()
+            if crate::app::theme::slider(
+                ui,
+                egui::Slider::new(&mut step, 5..=25)
+                    .custom_formatter(|n, _| format!("{:.1}", n / 10.))
+                    .custom_parser(|s| s.parse::<f64>().ok().map(|mm| (mm * 10.).round()))
+                    .suffix(" mm"),
+            )
+            .changed()
             {
                 self.threshold = step * 10;
             }

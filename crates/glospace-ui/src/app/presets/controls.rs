@@ -1,6 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
-use crate::app::brightness;
+use crate::app::{brightness, theme};
 mod composition;
 mod live;
 mod mapping;
@@ -46,9 +46,14 @@ fn base_color(ui: &mut egui::Ui, color: &mut Color) {
     brightness::base(ui, &mut color.brightness);
 }
 
+// Individual key colors are scaled to RGB bytes before encoding. Every percent
+// is a distinct request, unlike the stepped base level.
 fn color(ui: &mut egui::Ui, color: &mut Color) {
     rgb(ui, &mut color.rgb);
-    ui.add(egui::Slider::new(&mut color.brightness, 0..=100).text("Brightness %"));
+    theme::slider(
+        ui,
+        egui::Slider::new(&mut color.brightness, 0..=100).text("Brightness %"),
+    );
 }
 
 #[cfg(test)]

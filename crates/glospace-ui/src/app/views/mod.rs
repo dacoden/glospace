@@ -1,5 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
+mod device_card;
 mod firmware;
 mod navigation;
 mod overview;

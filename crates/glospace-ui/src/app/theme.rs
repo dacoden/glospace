@@ -1,0 +1,229 @@
+// Copyright (c) 2026 dacoden
+// SPDX-License-Identifier: MPL-2.0
+//! Shared palette, frames and slider treatment. Presentation only: nothing here
+//! can change a stored value, a capability or an operation plan.
+use eframe::egui::{self, vec2, Color32, CornerRadius, Stroke, Visuals};
+
+/// Shown beside the wordmark. Set to None for a release without a stage label.
+pub(super) const RELEASE_STAGE: Option<&str> = Some("alpha");
+
+const fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Keyboard frame and keycap neutrals. The drawn board stays dark in every theme.
+pub(crate) const BOARD: Color32 = rgb(0x0D1318);
+const OUTLINE: Color32 = rgb(0x414956);
+const BADGE_FILL: Color32 = rgb(0x43205D);
+const BADGE_LINE: Color32 = rgb(0xA66ACB);
+const BADGE_TEXT: Color32 = rgb(0xF7EAFF);
+
+/// Colors with a role that egui's own visuals do not name.
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub app: Color32,
+    pub workspace: Color32,
+    pub surface: Color32,
+    pub outline: Color32,
+    pub accent: Color32,
+    pub secondary: Color32,
+    /// Amber for unsaved edits, readable as small text.
+    pub attention: Color32,
+    pub hatch: Color32,
+    /// Paper and ink for bundled line art.
+    pub paper: Color32,
+    pub ink: Color32,
+}
+
+pub(crate) fn palette(visuals: &Visuals) -> Palette {
+    if visuals.dark_mode {
+        Palette {
+            app: rgb(0x0C1118),
+            workspace: rgb(0x141925),
+            surface: rgb(0x1D2532),
+            outline: OUTLINE,
+            accent: rgb(0xA34DD1),
+            secondary: rgb(0xAEB4BE),
+            attention: rgb(0xF2B84B),
+            hatch: rgb(0x252E3C),
+            // Dark ink on muted paper. Inverted line art turns shadows into light.
+            paper: rgb(0xC3CAD6),
+            ink: rgb(0x080C12),
+        }
+    } else {
+        Palette {
+            app: visuals.panel_fill,
+            // egui's light faint color is additive, so name an opaque one here.
+            workspace: rgb(0xFDFDFE),
+            surface: rgb(0xF2F4F7),
+            outline: rgb(0xB9BFC9),
+            accent: rgb(0x8A3FB8),
+            secondary: rgb(0x565D68),
+            attention: rgb(0x9A5200),
+            hatch: rgb(0xE1E5EB),
+            paper: rgb(0xFFFFFF),
+            ink: rgb(0x20242B),
+        }
+    }
+}
+
+/// Installed for both egui themes so menus and windows match the workspace.
+pub(super) fn install(ctx: &egui::Context, compact: bool) {
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = vec2(9., if compact { 4. } else { 7. });
+        style.spacing.button_padding = vec2(10., if compact { 3. } else { 6. });
+        style.spacing.interact_size.y = if compact { 24. } else { 29. };
+        for (name, size) in [
+            (egui::TextStyle::Small, 12.),
+            (egui::TextStyle::Body, 14.),
+            (egui::TextStyle::Button, 14.),
+        ] {
+            style
+                .text_styles
+                .insert(name, egui::FontId::proportional(size));
+        }
+        if style.visuals.dark_mode {
+            dark(&mut style.visuals);
+        }
+    });
+}
+
+fn dark(v: &mut Visuals) {
+    let p = palette(v);
+    v.panel_fill = p.app;
+    v.window_fill = p.workspace;
+    v.window_stroke = Stroke::new(1., p.outline);
+    v.extreme_bg_color = BOARD;
+    v.faint_bg_color = rgb(0x1A212D);
+    v.weak_text_color = Some(p.secondary);
+    v.warn_fg_color = p.attention;
+    v.error_fg_color = rgb(0xFF8178);
+    v.hyperlink_color = rgb(0x79B8F3);
+    v.selection.bg_fill = rgb(0x24466C);
+    v.selection.stroke.color = rgb(0xD3E8FC);
+
+    let text = rgb(0xF0F0F5);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke.color = rgb(0x2C3441);
+    w.noninteractive.fg_stroke.color = text;
+    for (state, fill, line, ink) in [
+        (&mut w.inactive, 0x1D2532, 0x323B49, 0xD6DAE2),
+        (&mut w.hovered, 0x273142, 0x596577, 0xF0F0F5),
+        // egui also uses the active state for keyboard focus.
+        (&mut w.active, 0x2C394D, 0x7FB2E6, 0xFFFFFF),
+        (&mut w.open, 0x1D2532, 0x596577, 0xF0F0F5),
+    ] {
+        state.weak_bg_fill = rgb(fill);
+        state.bg_fill = rgb(fill);
+        state.bg_stroke = Stroke::new(1., rgb(line));
+        state.fg_stroke.color = rgb(ink);
+        state.expansion = 0.;
+    }
+    // Checkboxes and unfilled slider rails need more separation than buttons.
+    w.inactive.bg_fill = rgb(0x343D4B);
+}
+
+pub(super) fn workspace_frame(visuals: &Visuals) -> egui::Frame {
+    let p = palette(visuals);
+    egui::Frame::new()
+        .fill(p.workspace)
+        .stroke(Stroke::new(1., p.outline))
+        .inner_margin(13)
+        .corner_radius(10)
+}
+
+/// Same track and handle for every slider. Navigation and selection stay blue.
+pub(super) fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    // Swap the style in place. A nested Ui would change wrapping and widget IDs.
+    let saved = ui.style().clone();
+    let accent = palette(ui.visuals()).accent;
+    let v = ui.visuals_mut();
+    v.slider_trailing_fill = true;
+    v.selection.bg_fill = accent;
+    v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.45 };
+    v.widgets.hovered.bg_fill = accent.gamma_multiply(0.85).to_opaque();
+    v.widgets.active.bg_fill = accent;
+    let response = ui.add(slider);
+    ui.set_style(saved);
+    response
+}
+
+pub(super) fn stage_badge(ui: &mut egui::Ui) {
+    let Some(stage) = RELEASE_STAGE else { return };
+    let text = ui.painter().layout_no_wrap(
+        stage.to_owned(),
+        egui::FontId::proportional(12.),
+        BADGE_TEXT,
+    );
+    let size = text.size() + vec2(15., 4.);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same((size.y / 2.) as u8),
+        BADGE_FILL,
+        Stroke::new(1., BADGE_LINE),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - text.size() / 2., text, BADGE_TEXT);
+    if !glospace_core::MANUAL_CONFIGURATION {
+        response.on_hover_text(glospace_core::OBSERVATION_ONLY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let l = |c| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+        };
+        (l(a) / l(b)).max(l(b) / l(a))
+    }
+
+    #[test]
+    fn stage_label_matches_a_prerelease_package() {
+        let pre = env!("CARGO_PKG_VERSION_PRE");
+        assert!(
+            pre.is_empty() || RELEASE_STAGE == pre.split('.').next(),
+            "update RELEASE_STAGE for {pre}"
+        );
+    }
+
+    #[test]
+    fn dark_text_and_controls_keep_readable_contrast() {
+        let ctx = egui::Context::default();
+        install(&ctx, false);
+        let style = ctx.style_of(egui::Theme::Dark);
+        let v = &style.visuals;
+        let p = palette(v);
+        for ground in [p.app, p.workspace, p.surface] {
+            for text in [
+                v.widgets.noninteractive.fg_stroke.color,
+                p.secondary,
+                v.warn_fg_color,
+                v.error_fg_color,
+            ] {
+                assert!(contrast(text, ground) >= 4.5, "{text:?} on {ground:?}");
+            }
+        }
+        for w in [&v.widgets.inactive, &v.widgets.hovered, &v.widgets.active] {
+            assert!(contrast(w.fg_stroke.color, w.weak_bg_fill) >= 4.5);
+        }
+        assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5);
+        assert!(contrast(BADGE_TEXT, BADGE_FILL) >= 4.5);
+        // Graphical parts: filled track against its rail, focus ring against the page.
+        assert!(contrast(p.accent, v.widgets.inactive.bg_fill) >= 1.9);
+        assert!(contrast(v.widgets.active.bg_stroke.color, p.workspace) >= 3.);
+        let light = ctx.style_of(egui::Theme::Light);
+        let p = palette(&light.visuals);
+        for ground in [p.workspace, p.surface] {
+            assert!(contrast(p.secondary, ground) >= 4.5);
+            assert!(contrast(p.attention, ground) >= 4.5);
+        }
+        assert!(!light.visuals.dark_mode && light.visuals.panel_fill != p.outline);
+    }
+}

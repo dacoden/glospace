@@ -176,7 +176,9 @@ impl GloSpaceApp {
         });
         ui.separator();
         ui.collapsing("Actuation visualization", |ui| {
-            ui.add(
+            ui.small("Shows how far a moving key is pressed, in 40 steps. Not a distance in mm. Keep GloSpace open until it finishes, because closing it cannot switch the mode off.");
+            super::super::theme::slider(
+                ui,
                 egui::Slider::new(&mut self.visualization_seconds, 1..=60)
                     .suffix(" s")
                     .show_value(true),

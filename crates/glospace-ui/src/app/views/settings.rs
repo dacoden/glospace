@@ -1,6 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
-use super::super::{brightness, GloSpaceApp};
+use super::super::{brightness, theme, GloSpaceApp};
 use crate::model::{Preferences, PreviewRate, Theme};
 use eframe::egui;
 
@@ -19,6 +19,9 @@ pub(in crate::app) fn presentation(ui: &egui::Ui, prefs: Preferences) {
     }
     if previous.is_none_or(|p| p.scale_percent != prefs.scale_percent) {
         ui.ctx().set_zoom_factor(prefs.scale_percent as f32 / 100.);
+    }
+    if previous.is_none_or(|p| p.compact != prefs.compact) {
+        theme::install(ui.ctx(), prefs.compact);
     }
     brightness::set_core_mode(ui, prefs.core_brightness);
     ui.data_mut(|d| d.insert_temp(id, prefs));
@@ -44,7 +47,8 @@ impl GloSpaceApp {
                 ui.selectable_value(&mut prefs.theme, value, label);
             }
         });
-        ui.add(
+        theme::slider(
+            ui,
             egui::Slider::new(&mut prefs.scale_percent, 80..=150)
                 .step_by(5.)
                 .suffix("%")
