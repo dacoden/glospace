@@ -14,7 +14,7 @@ const PAD: f32 = 14.;
 
 /// Width given to the illustration. Text always keeps more than half the card.
 fn art_width(card: f32, aspect: f32) -> f32 {
-    ((HEIGHT - PAD) * aspect).min(card * 0.42)
+    ((HEIGHT - 4.) * aspect).min(card * 0.42)
 }
 
 fn title_case(kind: &str) -> String {
@@ -100,17 +100,18 @@ fn paint(
     painter.rect_stroke(rect, RADIUS, edge, StrokeKind::Inside);
 
     let mut text_left = rect.left() + PAD + 4.;
-    let art = artwork::for_device(device).and_then(|art| Some((art, art.aspect()?)));
+    let dark = ui.visuals().dark_mode;
+    let art = artwork::for_device(device).and_then(|art| Some((art, art.aspect(dark)?)));
     if let Some((art, aspect)) = art {
         let width = art_width(rect.width(), aspect);
         let scale = ui.ctx().pixels_per_point();
         let texels = (width * scale).round().max(1.);
-        if let Some(texture) = art.texture(ui.ctx(), texels as usize, &p) {
+        if let Some(texture) = art.texture(ui.ctx(), texels as usize, dark) {
             // Draw on whole pixels so the fine lines stay sharp.
             let snap = |v: f32| (v * scale).round() / scale;
             let size = texture.size_vec2() / scale;
             let min = pos2(
-                snap(rect.left() + PAD * 0.7),
+                snap(rect.left() + PAD * 0.5),
                 snap(rect.center().y - size.y / 2.),
             );
             painter.image(
@@ -120,7 +121,7 @@ fn paint(
                 Color32::WHITE,
             );
         }
-        let x = rect.left() + PAD * 1.4 + width;
+        let x = rect.left() + PAD + width;
         painter.vline(
             x,
             rect.top() + PAD..=rect.bottom() - PAD,
@@ -233,7 +234,7 @@ mod tests {
                 for (label, area) in &text {
                     assert!(card.expand(0.5).contains_rect(*area), "{width} {label}");
                 }
-                let art = art_width(card.width(), 880. / 430.);
+                let art = art_width(card.width(), 960. / 568.);
                 assert!(details.iter().all(|t| t.1.left() > card.left() + art));
             }
         }

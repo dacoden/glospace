@@ -31,9 +31,6 @@ pub(crate) struct Palette {
     /// Amber for unsaved edits, readable as small text.
     pub attention: Color32,
     pub hatch: Color32,
-    /// Paper and ink for bundled line art.
-    pub paper: Color32,
-    pub ink: Color32,
 }
 
 pub(crate) fn palette(visuals: &Visuals) -> Palette {
@@ -47,9 +44,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             secondary: rgb(0xAEB4BE),
             attention: rgb(0xF2B84B),
             hatch: rgb(0x252E3C),
-            // Dark ink on muted paper. Inverted line art turns shadows into light.
-            paper: rgb(0xC3CAD6),
-            ink: rgb(0x080C12),
         }
     } else {
         Palette {
@@ -62,8 +56,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             secondary: rgb(0x565D68),
             attention: rgb(0x9A5200),
             hatch: rgb(0xE1E5EB),
-            paper: rgb(0xFFFFFF),
-            ink: rgb(0x20242B),
         }
     }
 }
