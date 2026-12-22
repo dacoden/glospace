@@ -1,6 +1,6 @@
 // Copyright (c) 2026 dacoden
 // SPDX-License-Identifier: MPL-2.0
-//! One full-width card per connected device. Text comes from the inventory. Art is
+//! One card per connected device, in one or two equal columns. Text comes from the inventory. Art is
 //! optional and chosen elsewhere, so an unknown model still gets a complete card.
 use super::super::{artwork, theme};
 use crate::backend::DeviceDescriptor;
@@ -11,10 +11,28 @@ use eframe::egui::{
 const HEIGHT: f32 = 132.;
 const RADIUS: f32 = 10.;
 const PAD: f32 = 14.;
+pub(super) const GAP: f32 = 10.;
+/// Room for the name on at most two lines, and for the lines below it.
+const TEXT: f32 = 200.;
+const ART_SHARE: f32 = 0.42;
+/// Below this a card would squeeze its text or its picture.
+const MIN_WIDTH: f32 = (TEXT + PAD * 3. + 2.) / (1. - ART_SHARE);
+
+/// Number of columns and card width for the space at hand, in interface points,
+/// so window size and display scale are both covered. A single device keeps the
+/// width of one column.
+pub(super) fn columns(available: f32) -> (usize, f32) {
+    let half = ((available - GAP) / 2.).floor();
+    if half >= MIN_WIDTH {
+        (2, half)
+    } else {
+        (1, available)
+    }
+}
 
 /// Width given to the illustration. Text always keeps more than half the card.
 fn art_width(card: f32, aspect: f32) -> f32 {
-    ((HEIGHT - 4.) * aspect).min(card * 0.42)
+    ((HEIGHT - 4.) * aspect).min(card * ART_SHARE)
 }
 
 fn title_case(kind: &str) -> String {
@@ -27,6 +45,7 @@ fn title_case(kind: &str) -> String {
 
 pub(super) fn show(
     ui: &mut egui::Ui,
+    width: f32,
     device: &DeviceDescriptor,
     selected: bool,
     enabled: bool,
@@ -40,7 +59,7 @@ pub(super) fn show(
     let usb = format!("{:04X}:{:04X}", device.vendor_id, device.product_id);
     let response = ui
         .add_enabled_ui(enabled, |ui| {
-            let size = vec2(ui.available_width(), HEIGHT);
+            let size = vec2(width, HEIGHT);
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
@@ -88,15 +107,6 @@ fn paint(
     };
     let painter = ui.painter();
     painter.rect_filled(rect, RADIUS, fill);
-    hatch(
-        &painter.with_clip_rect(rect.shrink(3.5).intersect(painter.clip_rect())),
-        rect,
-        if selected {
-            fill.lerp_to_gamma(p.outline, 0.3)
-        } else {
-            p.hatch
-        },
-    );
     painter.rect_stroke(rect, RADIUS, edge, StrokeKind::Inside);
 
     let mut text_left = rect.left() + PAD + 4.;
@@ -149,16 +159,16 @@ fn paint(
         row(detail, FontId::proportional(14.), p.secondary, 1),
         row(usb, FontId::monospace(13.), p.secondary, 1),
     ];
-    const GAP: f32 = 7.;
-    let total = rows.iter().map(|g| g.size().y).sum::<f32>() + GAP * 2.;
+    const LEADING: f32 = 7.;
+    let total = rows.iter().map(|g| g.size().y).sum::<f32>() + LEADING * 2.;
     let mut y = rect.center().y - total / 2.;
     for galley in rows {
         let height = galley.size().y;
         painter.galley(pos2(text_left, y), galley, text);
-        y += height + GAP;
+        y += height + LEADING;
     }
     // State is never carried by color alone.
-    if selected && room > 210. {
+    if selected && room > 140. {
         painter.text(
             rect.right_bottom() - vec2(PAD, PAD - 3.),
             Align2::RIGHT_BOTTOM,
@@ -166,18 +176,6 @@ fn paint(
             FontId::proportional(12.),
             p.secondary,
         );
-    }
-}
-
-/// Faint crossing diagonals across the card.
-fn hatch(painter: &egui::Painter, rect: Rect, color: Color32) {
-    const STEP: f32 = 13.;
-    let stroke = Stroke::new(1., color);
-    let (w, h) = (rect.width(), rect.height());
-    for i in 0..((w + h) / STEP) as usize + 1 {
-        let x = rect.left() + i as f32 * STEP;
-        painter.line_segment([pos2(x - h, rect.bottom()), pos2(x, rect.top())], stroke);
-        painter.line_segment([pos2(x - h, rect.top()), pos2(x, rect.bottom())], stroke);
     }
 }
 
@@ -200,7 +198,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let r = show(ui, device, selected, true);
+                let r = show(ui, width, device, selected, true);
                 seen = (r.rect, r.clicked());
             },
         );
@@ -223,12 +221,18 @@ mod tests {
     fn card_fits_every_width_and_keeps_text_clear_of_the_art() {
         let ctx = egui::Context::default();
         let mut device = crate::app::simulation::descriptor();
-        for width in [340., 456., 820., 1400.] {
+        for width in [340., MIN_WIDTH.ceil(), 456., 501., 820., 1400.] {
             for selected in [false, true] {
                 let (card, _, text) = frame(&ctx, width, &device, selected, vec![]);
                 assert!(card.height() <= HEIGHT && card.width() <= width);
                 let details: Vec<_> = text.iter().filter(|t| t.0 != "Selected").collect();
                 assert_eq!(details.len(), 3);
+                assert_eq!(text.len() - details.len(), usize::from(selected));
+                for (i, a) in text.iter().enumerate() {
+                    for b in &text[i + 1..] {
+                        assert!(!a.1.intersects(b.1), "{width} {} over {}", a.0, b.0);
+                    }
+                }
                 assert!(text.iter().any(|t| t.0 == "Keyboard · ISO"));
                 assert!(text.iter().any(|t| t.0 == "342D:E3F0"));
                 for (label, area) in &text {
@@ -243,6 +247,18 @@ mod tests {
         device.name = "Another keyboard".into();
         let (card, _, text) = frame(&ctx, 820., &device, false, vec![]);
         assert!(text.iter().all(|t| t.1.left() < card.left() + 40.));
+    }
+
+    #[test]
+    fn two_columns_start_exactly_where_both_cards_stay_usable() {
+        assert_eq!(columns(MIN_WIDTH.ceil() * 2. + GAP).0, 2);
+        assert_eq!(columns(MIN_WIDTH.floor() * 2. + GAP).0, 1);
+        for available in [340., 504., 848., 1012., 1892.] {
+            let (count, width) = columns(available);
+            assert!(count as f32 * (width + GAP) - GAP <= available);
+            assert!(count == 1 || width >= MIN_WIDTH);
+            assert!(width - PAD * 3. - 2. - art_width(width, 960. / 568.) >= 140.);
+        }
     }
 
     #[test]

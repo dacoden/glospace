@@ -45,7 +45,6 @@ pub(crate) struct Palette {
     pub secondary: Color32,
     /// Amber for unsaved edits, readable as small text.
     pub attention: Color32,
-    pub hatch: Color32,
 }
 
 pub(crate) fn palette(visuals: &Visuals) -> Palette {
@@ -57,7 +56,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             outline: OUTLINE,
             secondary: rgb(0xAEB4BE),
             attention: rgb(0xF2B84B),
-            hatch: rgb(0x252E3C),
         }
     } else {
         Palette {
@@ -68,7 +66,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             outline: rgb(0xB9BFC9),
             secondary: rgb(0x565D68),
             attention: rgb(0x9A5200),
-            hatch: rgb(0xE1E5EB),
         }
     }
 }

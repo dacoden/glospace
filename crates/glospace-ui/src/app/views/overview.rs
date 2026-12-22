@@ -31,20 +31,29 @@ impl GloSpaceApp {
             ui.strong("No compatible device detected");
             ui.label("Connect your keyboard and choose Refresh. Your local settings are retained.");
         }
-        for device in &self.devices {
-            let selected = self.selected_device_id.as_deref() == Some(device.id.as_str());
-            let available = !self.is_busy() && self.unique_device(&device.id).is_some();
-            let clicked = ui
-                .push_id((&device.id, &device.path), |ui| {
-                    super::device_card::show(ui, device, selected, available)
-                })
-                .inner
-                .on_disabled_hover_text("Busy or ambiguous device identity")
-                .clicked();
-            if clicked {
-                select = Some(device.id.clone());
+        let (columns, width) = super::device_card::columns(ui.available_width());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(super::device_card::GAP);
+            for row in self.devices.chunks(columns) {
+                ui.horizontal(|ui| {
+                    for device in row {
+                        let selected =
+                            self.selected_device_id.as_deref() == Some(device.id.as_str());
+                        let available = !self.is_busy() && self.unique_device(&device.id).is_some();
+                        let clicked = ui
+                            .push_id((&device.id, &device.path), |ui| {
+                                super::device_card::show(ui, width, device, selected, available)
+                            })
+                            .inner
+                            .on_disabled_hover_text("Busy or ambiguous device identity")
+                            .clicked();
+                        if clicked {
+                            select = Some(device.id.clone());
+                        }
+                    }
+                });
             }
-        }
+        });
         if let Some(id) = select {
             self.select_device(ui.ctx(), &id);
         }
