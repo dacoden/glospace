@@ -37,19 +37,19 @@ A host journal can block other cooperating clients after interrupted submission.
 
 [The policy](../crates/glospace-protocol/src/policy.rs) has a separate switch for this operation. Before every mutating report the transport asks it whether the open transaction admits only the one fixed payload and cannot finish without a settled save. With the switch on, every other operation stays refused, including Side, Both, other effects, repeated actions and calibration. `sh scripts/check-solid-candidate.sh` tests a temporary copy with the switch on. This checkout stays off.
 
-The person accepts [one short notice](../crates/glospace-core/src/shared_solid.rs) before the first change. It covers possible loss of stored settings, the shared color and what happens after an unclear result. The interface then shows Applying, Processing and Applied. It says that storage is not verified. While a color is being processed the window waits before it closes.
+The person accepts [one short notice](../crates/glospace-core/src/shared_solid.rs) before the first change. It covers possible loss of stored settings, the shared color and what happens after an unclear result. The interface then shows Applying, Processing and Applied. It says that storage is not verified. Very dark colors and zero brightness are refused, because recovery needs lights that a person can see go out and come back. While a color is being processed the window waits before it closes.
 
 ## The way out of a stop
 
 A stop exists because a save may still be pending in the keyboard's working memory. That memory needs power and this wired model takes it from the cable. So [recovery](../crates/glospace-protocol/src/recovery.rs) is built around a real power removal:
 
 1. The recorded keyboard must be connected and stay so for 30 seconds before GloSpace asks for the cable. This is a precaution for a save still running, not a limit known from the firmware.
-2. The keyboard must then leave its USB port for ten seconds and return **to the same port** as a new connection. The hub that reports the port has to stay visible meanwhile.
-3. The person confirms that it is the same keyboard, that all lights went out and that it works normally. Any other answer keeps the stop.
+2. The keyboard must then leave its USB port for ten seconds and return **to the same port** as a new connection. The hub that reports the port has to stay visible meanwhile and the port has to stay empty. A USB 3 socket has two ports. Both are checked if the kernel links them. After ten complete seconds the keyboard may take its time or connect twice while it starts. Only its last connection counts.
+3. The person confirms that it is the same keyboard, that all lights went out and that it works normally. A `no` keeps the stop. The command line ignores what was typed before a question.
 4. GloSpace listens for ten quiet seconds, then reads the active profile and firmware labels. An invalid profile keeps the stop. Nothing is changed or sent again.
 5. The stopped record is kept as `342d-e3f0.stopped-N.json`. Only then does access return.
 
-**What starts the steps again,** with the full 30 seconds: unplugging too early, returning too soon, another connection without a seen absence, a hub that disappears too, or more than one second between two looks. Suspend and a paused program count as such a gap. So does restarting GloSpace, because no progress is stored.
+**What starts the steps again,** with the full 30 seconds: unplugging too early, returning too soon, another connection without a seen absence, another device in the keyboard's USB port, a hub that disappears too, or more than one second between two looks until the keyboard is back. Suspend and a paused program count as such a gap. So does restarting GloSpace, because no progress is stored.
 
 **What ends recovery and keeps the stop:** a second keyboard of this model, another port or identity, a connection that is not new, or a failed read afterwards. A list of USB devices that cannot be read, is empty or lacks the hub is never taken as an unplugged keyboard.
 

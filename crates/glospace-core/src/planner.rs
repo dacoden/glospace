@@ -28,6 +28,9 @@ pub fn shared_solid(ops: &[Op]) -> Result<Option<glospace_protocol::solid::Share
     else {
         return Ok(None);
     };
+    if *brightness_percent == 0 || *red.max(green).max(blue) < crate::shared_solid::VISIBLE {
+        return Err(crate::shared_solid::DARK.into());
+    }
     glospace_protocol::solid::SharedSolid::new([*red, *green, *blue], *brightness_percent)
         .map(Some)
         .map_err(|e| e.to_string())
@@ -629,7 +632,7 @@ mod solid_tests {
             target,
             red: 1,
             green: 2,
-            blue: 3,
+            blue: 0x40,
             brightness_percent,
         };
         let base = zone(LightingTarget::Keybed, 46);

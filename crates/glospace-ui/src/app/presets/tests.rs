@@ -1380,7 +1380,7 @@ fn edit_and_debug_are_contextual_and_never_dispatch_jobs() {
         let details = click(&mut app, "Debug");
         for text in [
             "Planned operations",
-            if glospace_core::MANUAL_CONFIGURATION {
+            if glospace_core::shared_solid::enabled() {
                 "Earlier result"
             } else {
                 "offline preview"

@@ -19,7 +19,7 @@
 //! 4. The stopped record is kept under a new name before access is released.
 use crate::{
     solid::SaveWindow, supervised::PassiveReport, transaction::Journal, transport::GmmkDevice,
-    FirmwareVersions, VersionEvidence,
+    FirmwareVersions, SupportedDevice, VersionEvidence,
 };
 use hidapi::HidApi;
 use std::path::Path;
@@ -71,6 +71,8 @@ pub enum Restart {
     Changed,
     /// The hub went away as well, so the keyboard's absence proves nothing.
     PortLost,
+    /// Another device was in the keyboard's socket.
+    PortTaken,
 }
 
 /// The reason stays until the wait has been completed again.
@@ -116,23 +118,33 @@ impl Health {
     }
 }
 
-/// The interface that belongs to the one connected keyboard. `None` never
-/// means that the keyboard is absent.
-fn endpoint(api: &mut HidApi, devices: &[UsbDevice], known: Option<Endpoint>) -> Option<Endpoint> {
-    let node = connected(devices).ok()??.keyboard.node;
-    let at_port = |path: &str| crate::transport::usb_parent(path).as_ref() == Some(&node);
-    let current = |path: &str| crate::transport::connection_instance(path).ok();
-    if let Some(known) = known.filter(|k| {
-        at_port(&k.device.path) && current(&k.device.path).as_ref() == Some(&k.generation)
-    }) {
-        return Some(known);
+/// All interfaces of this model that are ready. This can take long, because the
+/// system also reads names from the keyboard's USB entry. So it is never part
+/// of a timed look.
+fn interfaces(api: &mut HidApi) -> Vec<Endpoint> {
+    if api.refresh_devices().is_err() {
+        return vec![];
     }
-    api.refresh_devices().ok()?;
-    let mut ready = GmmkDevice::supported_devices(api);
-    ready.retain(|d| at_port(&d.path));
-    let device = ready.pop().filter(|_| ready.is_empty())?;
-    let generation = current(&device.path)?;
-    Some(Endpoint { device, generation })
+    let with_connection = |device: SupportedDevice| {
+        let generation = crate::transport::connection_instance(&device.path).ok()?;
+        Some(Endpoint { device, generation })
+    };
+    let ready = GmmkDevice::supported_devices(api);
+    ready.into_iter().filter_map(with_connection).collect()
+}
+
+/// The one of them that belongs to the connected keyboard and is still the same
+/// connection. `None` never means that the keyboard is absent.
+fn endpoint(found: &[Endpoint], devices: &[UsbDevice]) -> Option<Endpoint> {
+    let node = connected(devices).ok()??.keyboard.node;
+    let mut current = found.iter().filter(|e| {
+        crate::transport::usb_parent(&e.device.path).as_ref() == Some(&node)
+            && crate::transport::connection_instance(&e.device.path)
+                .ok()
+                .as_ref()
+                == Some(&e.generation)
+    });
+    current.next().filter(|_| current.next().is_none()).cloned()
 }
 
 impl StoppedKeyboard {
@@ -152,7 +164,8 @@ impl StoppedKeyboard {
     ) -> Result<Reconnected, String> {
         let mut api = HidApi::new().map_err(|e| e.to_string())?;
         let mut cycle = PowerCycle::new(self.journal.recorded().map_err(|e| e.to_string())?);
-        let mut known = None;
+        // Known before the first look, so that a connected keyboard is not asked for.
+        let mut found = interfaces(&mut api);
         loop {
             if cancelled.load(Ordering::Relaxed) {
                 return Err("Recovery cancelled. Access stays paused.".into());
@@ -160,13 +173,19 @@ impl StoppedKeyboard {
             let began = clock()?;
             let now = match usb_devices(Path::new(watch::USB_DEVICES)) {
                 Ok(devices) => {
-                    known = endpoint(&mut api, &devices, known);
-                    cycle.advance(&View {
+                    let endpoint = endpoint(&found, &devices);
+                    let ended = clock()?;
+                    let missing = endpoint.is_none() && devices.iter().any(|d| d.model);
+                    let now = cycle.advance(&View {
                         began,
-                        ended: clock()?,
+                        ended,
                         devices,
-                        endpoint: known.clone(),
-                    })?
+                        endpoint,
+                    })?;
+                    if missing && cycle.needs_interface() {
+                        found = interfaces(&mut api);
+                    }
+                    now
                 }
                 Err(_) => cycle.unobserved(clock()?),
             };
@@ -313,6 +332,14 @@ mod tests {
 
     const fn s(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn a_build_without_solid_offers_no_recovery() {
+        if !crate::shared_solid_enabled() {
+            let refused = StoppedKeyboard::lease().err();
+            assert_eq!(refused.as_deref(), Some(crate::OBSERVATION_ONLY));
+        }
     }
 
     #[test]

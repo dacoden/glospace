@@ -759,11 +759,11 @@ impl Presets {
                 } else {
                     if glospace_core::shared_solid::permitted(&operations).is_err() {
                         println!(
-                            "Preview only: no HID access. --confirm is disabled in this alpha."
+                            "Preview only: no HID access. --confirm cannot apply this preset in this alpha."
                         );
                         return Ok(());
                     }
-                    println!("Preview only: no HID access. Use --confirm only after reviewing a reliable restoration plan.");
+                    println!("Preview only: no HID access. Add --confirm to apply. GloSpace cannot restore the earlier settings.");
                 }
                 return Ok(());
             }

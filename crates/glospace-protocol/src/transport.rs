@@ -305,12 +305,7 @@ impl GmmkDevice {
 
     pub(crate) fn send_query(&self, payload: &[u8; 64]) -> Result<(), GmmkError> {
         self.journal.begin_query()?;
-        if !matches!(payload[0], 0x85 | 0xf0 | 0x80 | 0xae) {
-            return Err(GmmkError::Coordination("Unexpected query".into()));
-        }
-        let mut report = [0; 65];
-        report[1..].copy_from_slice(payload);
-        self.transfer(&report, CORE_WRITE_DELAY_MS)
+        self.transfer(&query_report(payload)?, CORE_WRITE_DELAY_MS)
     }
 
     pub(crate) fn send_feature(&self, payload: &[u8]) -> Result<(), GmmkError> {
@@ -460,8 +455,32 @@ pub(crate) fn input_device<'a>(api: &'a HidApi, target: &DeviceInfo) -> Option<&
     matches.next().is_none().then_some(candidate)
 }
 
+/// Active profile and the three firmware labels. Nothing else is a query.
+fn query_report(payload: &[u8; 64]) -> Result<[u8; 65], GmmkError> {
+    if !matches!(payload[0], 0x85 | 0xf0 | 0x80 | 0xae) {
+        return Err(GmmkError::Coordination("Unexpected query".into()));
+    }
+    let mut report = [0; 65];
+    report[1..].copy_from_slice(payload);
+    Ok(report)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn no_other_command_can_be_sent_as_a_query() {
+        let mut allowed = vec![];
+        for command in 0..=255 {
+            let mut payload = [7; 64];
+            payload[0] = command;
+            if let Ok(report) = super::query_report(&payload) {
+                assert_eq!((report[0], &report[1..]), (0, &payload[..]));
+                allowed.push(command);
+            }
+        }
+        assert_eq!(allowed, [0x80, 0x85, 0xae, 0xf0]);
+    }
+
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 

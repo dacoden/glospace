@@ -54,14 +54,26 @@ fn recover() -> Result<(), String> {
         Standing::InUse => return Err("Another GloSpace program is working. Wait for it.".into()),
         Standing::Stopped(stop) => println!("{}", stop.reason),
     }
-    let ask = |question: &str| -> Result<bool, String> {
-        println!("{question}. Is that true? Type yes or no.");
-        let mut answer = String::new();
-        std::io::stdin()
-            .read_line(&mut answer)
-            .map_err(|e| e.to_string())?;
-        Ok(answer.trim().eq_ignore_ascii_case("yes"))
-    };
+    // Read from the start, so that nothing typed while waiting can answer a
+    // question that was not shown yet.
+    let (typed, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::IsTerminal;
+        let mut input = std::io::stdin().lock();
+        while let Some(line) = next_line(&mut input) {
+            if !line.is_empty() {
+                if typed.send(line).is_err() {
+                    return;
+                }
+            } else if input.is_terminal() {
+                // Ctrl-D while waiting. The questions can still be answered.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            } else {
+                return;
+            }
+        }
+    });
+    let ask = |question| answer(&lines, question);
     let keyboard = StoppedKeyboard::lease()?;
     println!("{RECOVERY_REASON}");
     println!("Use another keyboard for this terminal, or answer after plugging it in again.");
@@ -85,6 +97,30 @@ fn recover() -> Result<(), String> {
     returned.finish(health)?;
     println!("{RECOVERED}");
     Ok(())
+}
+
+/// One line with its end, whatever its bytes are. Empty only at the end of the
+/// input, `None` if it cannot be read any more.
+fn next_line(input: &mut impl std::io::BufRead) -> Option<String> {
+    let mut line = vec![];
+    input.read_until(b'\n', &mut line).ok()?;
+    Some(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// Only a line entered after the question counts, and only yes or no.
+fn answer(lines: &std::sync::mpsc::Receiver<String>, question: &str) -> Result<bool, String> {
+    while lines.try_recv().is_ok() {}
+    loop {
+        println!("{question}. Is that true? Type yes or no.");
+        let line = lines
+            .recv()
+            .map_err(|_| "No answer. Access stays paused.")?;
+        match line.trim().to_ascii_lowercase().as_str() {
+            "yes" => return Ok(true),
+            "no" => return Ok(false),
+            _ => println!("That was not yes or no."),
+        }
+    }
 }
 
 // A repeated CLI key must not cause another complete HE-sector rewrite.
@@ -129,6 +165,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             operation.validate()?;
             println!("{}", operation.description());
             if *confirm {
+                if glospace_core::shared_solid::permitted(std::slice::from_ref(&operation)).is_ok()
+                    && !glospace_protocol::MANUAL_CONFIGURATION
+                {
+                    return Err(format!(
+                        "{} To apply a Solid color, use a preset: glospace-cli preset apply",
+                        glospace_protocol::OBSERVATION_ONLY
+                    )
+                    .into());
+                }
                 manual(cli.device_path.as_deref(), None, &[operation])?;
                 println!("Lighting command sent.");
             } else {
@@ -572,6 +617,37 @@ fn other(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stray_bytes_do_not_end_the_input() {
+        let mut input = &b"\xff\xfe\n\nyes\n"[..];
+        let mut next = || super::next_line(&mut input).unwrap();
+        assert!(next().ends_with('\n'));
+        assert_eq!([next(), next(), next()], ["\n", "yes\n", ""]);
+    }
+
+    #[test]
+    fn only_yes_or_no_after_the_question_is_an_answer() {
+        for (before, after, expected) in [
+            (vec!["yes"], vec!["no"], Ok(false)),
+            (vec!["", "no", "y"], vec!["", "ok", "y", " YES "], Ok(true)),
+            (vec!["yes"], vec![], Err(())),
+        ] {
+            let (typed, lines) = std::sync::mpsc::channel();
+            for line in before {
+                typed.send(line.to_owned()).unwrap();
+            }
+            let person = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                for line in after {
+                    typed.send(line.to_owned()).unwrap();
+                }
+            });
+            let answer = super::answer(&lines, "Synthetic question");
+            assert_eq!(answer.map_err(drop), expected);
+            person.join().unwrap();
+        }
+    }
+
     #[test]
     fn travel_edits_keep_first_occurrence_without_repeating_sector_jobs() {
         assert_eq!(super::travel_targets(&[]), [None]);

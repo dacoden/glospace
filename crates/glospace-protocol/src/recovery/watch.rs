@@ -33,14 +33,26 @@ fn parse_uptime(text: &str) -> Option<Duration> {
     Duration::try_from_secs_f64(seconds).ok()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct UsbDevice {
     /// Resolved location, which names the whole chain of hubs and ports.
     pub node: PathBuf,
     /// Assigned by the kernel at each enumeration.
     pub number: u32,
     pub model: bool,
+    /// Where a faster device in the same socket would appear. Only for a
+    /// keyboard, and only if the kernel knows that the ports share a socket.
+    pub twin: Option<PathBuf>,
 }
+
+/// The twin is only a hint about the socket. It can change by itself, for
+/// example with the other half of a hub, and is never part of a connection.
+impl PartialEq for UsbDevice {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.node, self.number, self.model) == (&other.node, other.number, other.model)
+    }
+}
+impl Eq for UsbDevice {}
 
 /// All USB devices or an error. An unreadable, empty or incomplete list is
 /// never an answer, because it would look like an unplugged keyboard.
@@ -57,8 +69,10 @@ pub(super) fn usb_devices(root: &Path) -> io::Result<Vec<UsbDevice>> {
         let id = |name| {
             u16::from_str_radix(&read(name)?, 16).map_err(|_| invalid("Unreadable USB identity"))
         };
+        let model = (id("idVendor")?, id("idProduct")?) == (VENDOR_ID, PRODUCT_ID);
         devices.push(UsbDevice {
-            model: (id("idVendor")?, id("idProduct")?) == (VENDOR_ID, PRODUCT_ID),
+            model,
+            twin: model.then(|| twin(&node)).flatten(),
             number: read("devnum")?
                 .parse()
                 .map_err(|_| invalid("Unreadable USB number"))?,
@@ -73,16 +87,59 @@ pub(super) fn usb_devices(root: &Path) -> io::Result<Vec<UsbDevice>> {
     Ok(devices)
 }
 
+/// A USB 3 socket has two ports, and the kernel links them as peers. A port
+/// `usb3-port6` holds the device `3-6`, a port `3-1-port4` holds `3-1.4`.
+fn twin(node: &Path) -> Option<PathBuf> {
+    let name = node.file_name()?.to_str()?;
+    let hub = node.parent()?;
+    let port = format!(
+        "{}-port{}",
+        hub.file_name()?.to_str()?,
+        name.rsplit(['-', '.']).next()?
+    );
+    let peer = fs::read_dir(hub).ok()?.flatten().find_map(|interface| {
+        interface
+            .path()
+            .join(&port)
+            .join("peer")
+            .canonicalize()
+            .ok()
+    })?;
+    let (hub, port) = peer.file_name()?.to_str()?.rsplit_once("-port")?;
+    let child = match hub.strip_prefix("usb") {
+        Some(bus) => format!("{bus}-{port}"),
+        None => format!("{hub}.{port}"),
+    };
+    Some(peer.parent()?.parent()?.join(child))
+}
+
 fn hub<'a>(devices: &'a [UsbDevice], device: &UsbDevice) -> Option<&'a UsbDevice> {
     let parent = device.node.parent()?;
     devices.iter().find(|d| d.node == parent)
 }
 
 /// One keyboard at one port, together with the hub that reports that port.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Link {
     pub keyboard: UsbDevice,
     hub: UsbDevice,
+    twin: Option<PathBuf>,
+}
+
+impl PartialEq for Link {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.keyboard, &self.hub) == (&other.keyboard, &other.hub)
+    }
+}
+impl Eq for Link {}
+
+impl Link {
+    /// Something else is in the socket, so nothing shows an empty port.
+    fn taken(&self, devices: &[UsbDevice]) -> bool {
+        devices
+            .iter()
+            .any(|d| d.node == self.keyboard.node || Some(&d.node) == self.twin.as_ref())
+    }
 }
 
 pub(super) fn connected(devices: &[UsbDevice]) -> Result<Option<Link>, &'static str> {
@@ -94,6 +151,11 @@ pub(super) fn connected(devices: &[UsbDevice]) -> Result<Option<Link>, &'static 
         (None, Some(hub)) => Ok(Some(Link {
             keyboard: keyboard.clone(),
             hub: hub.clone(),
+            // Occupied beside a connected keyboard, it is another socket.
+            twin: keyboard
+                .twin
+                .clone()
+                .filter(|twin| devices.iter().all(|d| d.node != *twin)),
         })),
         _ => Err(AMBIGUOUS),
     }
@@ -147,9 +209,11 @@ enum State {
         since: Duration,
         until: Duration,
     },
-    /// Back at the same port. Its interface may still be starting.
+    /// Back at the same port after a complete absence. Its interface may still
+    /// be starting. It may also connect more than once meanwhile, so `link` is
+    /// the latest connection, or none for the moment.
     Back {
-        link: Link,
+        link: Option<Link>,
         old: (Link, Endpoint),
         absent: Duration,
     },
@@ -191,6 +255,11 @@ impl PowerCycle {
         }
     }
 
+    /// Everything that needs an unbroken watch, so not the return after it.
+    fn timed(&self) -> bool {
+        !matches!(self.state, State::Back { .. })
+    }
+
     /// The USB devices could not be read. Never counts as present or absent.
     pub fn unobserved(&mut self, now: Duration) -> Progress {
         if self
@@ -199,7 +268,9 @@ impl PowerCycle {
         {
             return self.progress();
         }
-        self.restart(Restart::NotWatched);
+        if self.timed() {
+            self.restart(Restart::NotWatched);
+        }
         Progress {
             step: Step::CannotWatch,
             restarted: self.restarted,
@@ -208,7 +279,10 @@ impl PowerCycle {
 
     pub fn advance(&mut self, view: &View) -> Result<Progress, String> {
         let last = self.last.replace(view.began);
-        if last.is_some_and(|last| view.ended.saturating_sub(last) > Self::MAX_GAP) {
+        // The absence is already complete once it is back. Only the new
+        // connection matters then, and that is compared, not timed.
+        if last.is_some_and(|last| view.ended.saturating_sub(last) > Self::MAX_GAP) && self.timed()
+        {
             self.restart(Restart::NotWatched);
         }
         let now = connected(&view.devices)?;
@@ -225,14 +299,34 @@ impl PowerCycle {
                 },
                 Some(current),
             ) if link == *current && same_endpoint(&endpoint) => {
-                if view.began.saturating_sub(since) >= Self::UNDISTURBED {
+                // Always the latest look at the socket, see `Link::taken`.
+                let link = current.clone();
+                self.state = if view.began.saturating_sub(since) >= Self::UNDISTURBED {
                     self.restarted = None;
-                    self.state = State::Unplug { link, endpoint };
-                }
+                    State::Unplug { link, endpoint }
+                } else {
+                    State::Wait {
+                        link,
+                        endpoint,
+                        since,
+                    }
+                };
             }
             (State::Wait { .. }, None) => self.restart(Restart::TooEarly),
             (State::Unplug { link, endpoint }, Some(current))
-                if link == *current && same_endpoint(&endpoint) => {}
+                if link == *current && same_endpoint(&endpoint) =>
+            {
+                self.state = State::Unplug {
+                    link: current.clone(),
+                    endpoint,
+                }
+            }
+            (
+                State::Unplug { link, .. }
+                | State::Off { link, .. }
+                | State::Back { old: (link, _), .. },
+                None,
+            ) if link.taken(&view.devices) => self.restart(Restart::PortTaken),
             (State::Unplug { link, endpoint }, None) if hub_stayed(&link) => {
                 self.state = State::Off {
                     link,
@@ -257,7 +351,18 @@ impl PowerCycle {
                     until: view.began.max(since),
                 }
             }
-            (State::Unplug { .. } | State::Off { .. }, None) => self.restart(Restart::PortLost),
+            // It left once more while it was starting. Nothing is added to the
+            // absence.
+            (State::Back { old, absent, .. }, None) if hub_stayed(&old.0) => {
+                self.state = State::Back {
+                    link: None,
+                    old,
+                    absent,
+                }
+            }
+            (State::Unplug { .. } | State::Off { .. } | State::Back { .. }, None) => {
+                self.restart(Restart::PortLost)
+            }
             (
                 State::Off {
                     link,
@@ -267,20 +372,12 @@ impl PowerCycle {
                 },
                 Some(current),
             ) if until - since >= Self::OFF => {
-                if (&current.keyboard.node, &current.hub) != (&link.keyboard.node, &link.hub) {
-                    return Err(OTHER_KEYBOARD.into());
-                }
-                if current.keyboard.number == link.keyboard.number {
-                    return Err(NOT_NEW.into());
-                }
-                self.state = State::Back {
-                    link: current.clone(),
-                    old: (link, endpoint),
-                    absent: until - since,
-                };
+                self.state = Self::back(current, (link, endpoint), until - since)?;
             }
             (State::Off { .. }, Some(_)) => self.restart(Restart::TooSoon),
-            (State::Back { link, .. }, Some(current)) if link == *current => {}
+            (State::Back { old, absent, .. }, Some(current)) => {
+                self.state = Self::back(current, old, absent)?
+            }
             (State::Done(_), _) | (State::Connect, _) => {}
             _ => self.restart(Restart::Changed),
         }
@@ -299,7 +396,7 @@ impl PowerCycle {
             }
             (
                 State::Back {
-                    link,
+                    link: Some(link),
                     old: (old, before),
                     absent,
                 },
@@ -327,6 +424,26 @@ impl PowerCycle {
         Ok(self.progress())
     }
 
+    /// The keyboard after a complete absence: same port and hub, another number.
+    fn back(current: &Link, old: (Link, Endpoint), absent: Duration) -> Result<State, String> {
+        if (&current.keyboard.node, &current.hub) != (&old.0.keyboard.node, &old.0.hub) {
+            return Err(OTHER_KEYBOARD.into());
+        }
+        if current.keyboard.number == old.0.keyboard.number {
+            return Err(NOT_NEW.into());
+        }
+        Ok(State::Back {
+            link: Some(current.clone()),
+            old,
+            absent,
+        })
+    }
+
+    /// Only these steps look for an interface that is not known yet.
+    pub fn needs_interface(&self) -> bool {
+        matches!(self.state, State::Connect | State::Back { .. })
+    }
+
     fn progress(&self) -> Progress {
         let last = self.last.unwrap_or_default();
         let step = match &self.state {
@@ -341,6 +458,7 @@ impl PowerCycle {
                     left => Step::KeepUnplugged(left),
                 }
             }
+            State::Back { link: None, .. } => Step::PlugIn,
             State::Back { .. } => Step::Starting,
             State::Done(_) => Step::Returned,
         };

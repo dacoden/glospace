@@ -6,6 +6,7 @@ use super::*;
 const ID: &str = "342d:e3f0:usb-3-6";
 const HUB: &str = "/devices/usb3";
 const PORT: &str = "/devices/usb3/3-6";
+const TWIN: &str = "/devices/usb4/4-2";
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -16,6 +17,7 @@ fn usb(node: &str, number: u32, model: bool) -> UsbDevice {
         node: node.into(),
         number,
         model,
+        twin: model.then(|| TWIN.into()),
     }
 }
 
@@ -91,6 +93,10 @@ impl Run {
         self.reach_unplug();
         self.unplug();
         assert_eq!(self.watch(ms(11_000)).step, Step::PlugIn);
+    }
+    fn waits_again_after(&mut self, why: Restart) {
+        let p = self.look().unwrap();
+        assert_eq!((p.step, p.restarted), (Step::Connect, Some(why)));
     }
     fn waits_again(&mut self, why: Restart) {
         let p = self.look().unwrap();
@@ -173,6 +179,10 @@ fn unreadable_device_lists_are_never_an_absence() {
 #[test]
 fn a_missing_interface_is_not_an_absence() {
     let mut run = Run::new();
+    // Looked for before the wait, but never during it or the absence.
+    assert!(run.cycle.needs_interface());
+    run.look().unwrap();
+    assert!(!run.cycle.needs_interface());
     run.reach_unplug();
     run.endpoint = None;
     assert_eq!(run.watch(ms(60_000)).step, Step::Unplug);
@@ -266,18 +276,86 @@ fn short_or_unseen_reconnections_start_again() {
     // The driver was attached again without any removal.
     run.plug(9, "hid-4");
     run.waits_again(Restart::Changed);
-    // It left once more before its interface was ready.
-    run.unplug();
-    assert_eq!(run.watch(ms(11_000)).step, Step::PlugIn);
-    run.plug(10, "hid-5");
+}
+
+#[test]
+fn a_slow_or_repeated_start_keeps_the_complete_absence() {
+    let mut run = Run::new();
+    run.reach_plug_in();
+    let whole = run.now;
+    run.plug(8, "hid-2");
     run.endpoint = None;
     assert_eq!(run.look().unwrap().step, Step::Starting);
-    run.unplug();
-    let p = run.look().unwrap();
+    assert!(run.cycle.needs_interface());
+    // Its names can take long to read while it starts.
+    assert_eq!(run.look_after(ms(4_000)).unwrap().step, Step::Starting);
     assert_eq!(
-        (p.step, p.restarted),
-        (Step::Connect, Some(Restart::Changed))
+        run.cycle.unobserved(run.now + ms(4_000)).step,
+        Step::CannotWatch
     );
+    // It connects again, seen as gone or only by its new number.
+    run.unplug();
+    assert_eq!(run.watch(ms(5_000)).step, Step::PlugIn);
+    run.plug(9, "hid-3");
+    run.endpoint = None;
+    assert_eq!(run.look().unwrap().step, Step::Starting);
+    run.plug(10, "hid-4");
+    assert_eq!(run.look().unwrap().step, Step::Returned);
+    let seen = run.cycle.returned().unwrap();
+    assert_eq!(seen.endpoint.generation, Path::new("hid-4"));
+    assert_eq!((seen.link.keyboard.number, seen.previous_number), (10, 7));
+    // Later times without it add nothing.
+    assert!(seen.absent >= PowerCycle::OFF && seen.absent <= whole);
+    assert!(seen.absent < ms(11_500));
+
+    // The empty port, the hub and the new connection still count.
+    for case in 0..4 {
+        let mut run = Run::new();
+        run.reach_plug_in();
+        run.plug(8, "hid-2");
+        run.endpoint = None;
+        run.look().unwrap();
+        run.unplug();
+        match case {
+            0 => run.devices.push(usb(PORT, 9, false)),
+            1 => run.devices = vec![usb("/devices/usb1", 1, false)],
+            2 => run.plug(7, "hid-3"),
+            _ => run.plug(9, "hid-1"),
+        }
+        match case {
+            0 => run.waits_again_after(Restart::PortTaken),
+            1 => run.waits_again_after(Restart::PortLost),
+            _ => assert_eq!(run.look(), Err(NOT_NEW.into())),
+        }
+    }
+}
+
+#[test]
+fn a_change_at_the_other_port_of_the_socket_is_no_new_connection() {
+    let mut run = Run::new();
+    run.watch(ms(5_000));
+    run.devices.push(usb(TWIN, 8, false));
+    assert!(matches!(
+        run.look().unwrap(),
+        Progress {
+            step: Step::LeaveConnected(_),
+            restarted: None
+        }
+    ));
+    // Occupied beside the connected keyboard, so it is another socket.
+    run.reach_unplug();
+    run.unplug();
+    assert!(run.devices.iter().any(|d| d.node == Path::new(TWIN)));
+    assert_eq!(run.watch(ms(11_000)).step, Step::PlugIn);
+    let (one, mut other) = (usb(PORT, 7, true), usb(PORT, 7, true));
+    other.twin = None;
+    assert_eq!(one, other);
+    let link = |twin| {
+        let mut keyboard = usb(PORT, 7, true);
+        keyboard.twin = twin;
+        connected(&[usb(HUB, 1, false), keyboard]).unwrap()
+    };
+    assert_eq!(link(None), link(Some(TWIN.into())));
 }
 
 #[test]
@@ -302,6 +380,152 @@ fn an_absence_needs_the_hub_that_reports_the_port() {
             );
         }
     }
+}
+
+#[test]
+fn another_device_in_the_socket_is_never_an_empty_port() {
+    for node in [PORT, TWIN] {
+        // From the first look without the keyboard, during the absence, and
+        // when only the return was awaited.
+        for off in [None, Some(ms(5_000)), Some(ms(11_000))] {
+            let mut run = Run::new();
+            run.reach_unplug();
+            run.unplug();
+            if let Some(off) = off {
+                run.watch(off);
+            }
+            run.devices.push(usb(node, 8, false));
+            let p = run.look().unwrap();
+            assert_eq!(
+                (p.step, p.restarted),
+                (Step::Connect, Some(Restart::PortTaken))
+            );
+            // However long it stays, and also after it left.
+            assert_eq!(run.watch(ms(60_000)).step, Step::Connect);
+            run.unplug();
+            run.devices.retain(|d| d.node != Path::new(node));
+            assert_eq!(run.watch(ms(60_000)).step, Step::Connect);
+            run.plug(9, "hid-2");
+            run.waits_again(Restart::PortTaken);
+        }
+    }
+    // Other sockets do not matter, nor does one that is wrongly called the same.
+    for (node, before) in [("/devices/usb3/3-5", false), (TWIN, true)] {
+        let mut run = Run::new();
+        if before {
+            run.devices.push(usb(node, 8, false));
+        }
+        run.reach_unplug();
+        run.unplug();
+        if !before {
+            run.devices.push(usb(node, 8, false));
+        }
+        assert_eq!(run.watch(ms(11_000)).step, Step::PlugIn);
+    }
+}
+
+#[test]
+fn both_ports_of_one_socket_are_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    for (node, port, peer, twin) in [
+        (
+            "usb3/3-6",
+            "usb3/3-0:1.0/usb3-port6",
+            "usb4/4-0:1.0/usb4-port2",
+            "usb4/4-2",
+        ),
+        (
+            "usb3/3-1/3-1.2",
+            "usb3/3-1/3-1:1.0/3-1-port2",
+            "usb4/4-3/4-3:1.0/4-3-port1",
+            "usb4/4-3/4-3.1",
+        ),
+    ] {
+        let node = root.join(node);
+        for dir in [&node, &root.join(port), &root.join(peer)] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        assert_eq!(super::twin(&node), None);
+        std::os::unix::fs::symlink(root.join(peer), root.join(port).join("peer")).unwrap();
+        assert_eq!(super::twin(&node), Some(root.join(twin)));
+    }
+}
+
+#[test]
+fn the_device_list_is_complete_or_an_error() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let list = root.join("list");
+    fs::create_dir(&list).unwrap();
+    assert!(usb_devices(&list).is_err());
+    let (vendor, product) = (format!("{VENDOR_ID:04x}"), format!("{PRODUCT_ID:04x}"));
+    for (node, id, number) in [
+        ("usb3", ("1d6b", "0002"), 1),
+        ("usb4", ("1d6b", "0003"), 1),
+        ("usb3/3-6", (vendor.as_str(), product.as_str()), 7),
+    ] {
+        let node = root.join(node);
+        fs::create_dir_all(&node).unwrap();
+        fs::write(node.join("idVendor"), id.0).unwrap();
+        fs::write(node.join("idProduct"), id.1).unwrap();
+        fs::write(node.join("devnum"), format!("{number}\n")).unwrap();
+        symlink(&node, list.join(node.file_name().unwrap())).unwrap();
+    }
+    let (port, peer) = ("usb3/3-0:1.0/usb3-port6", "usb4/4-0:1.0/usb4-port2");
+    fs::create_dir_all(root.join(port)).unwrap();
+    fs::create_dir_all(root.join(peer)).unwrap();
+    symlink(root.join(peer), root.join(port).join("peer")).unwrap();
+    // The link knows both ports of the socket.
+    let link = connected(&usb_devices(&list).unwrap()).unwrap().unwrap();
+    assert_eq!(link.twin, Some(root.join("usb4/4-2")));
+    assert_eq!((link.keyboard.number, link.hub.number), (7, 1));
+    // An entry that leaves while it is read.
+    symlink(root.join("gone"), list.join("3-5")).unwrap();
+    assert!(usb_devices(&list).is_err());
+    fs::remove_file(list.join("3-5")).unwrap();
+    for name in ["idVendor", "idProduct", "devnum"] {
+        let file = root.join("usb3/3-6").join(name);
+        let kept = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(usb_devices(&list).is_err(), "{name}");
+        fs::write(&file, kept).unwrap();
+    }
+    fs::remove_file(list.join("usb3")).unwrap();
+    assert!(usb_devices(&list).is_err());
+}
+
+#[test]
+fn only_time_between_two_looks_counts_as_absent() {
+    let mut run = Run::new();
+    run.reach_unplug();
+    run.unplug();
+    // A look every 900 ms. What happened during the first and the last one is
+    // unknown.
+    let first = run.now + ms(250);
+    let mut looks = 0;
+    let step = loop {
+        let began = first + ms(900) * looks;
+        let progress = run.cycle.advance(&View {
+            began,
+            ended: began + ms(if looks == 0 { 700 } else { 90 }),
+            devices: run.devices.clone(),
+            endpoint: None,
+        });
+        looks += 1;
+        run.now = began;
+        match progress.unwrap().step {
+            Step::KeepUnplugged(_) => (),
+            step => break step,
+        }
+    };
+    assert_eq!(step, Step::PlugIn);
+    // From 700 ms to the start of the look at 10 800 ms, not to its end.
+    assert_eq!(looks, 13);
+    run.plug(8, "hid-2");
+    run.look().unwrap();
+    assert_eq!(run.cycle.returned().unwrap().absent, ms(10_100));
 }
 
 #[test]

@@ -1734,6 +1734,55 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_changed_meanwhile_is_not_released() {
+        let _alone = no_spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        stopped_solid(home, "unconfirmed");
+        let before = fs::read_to_string(path(home)).unwrap();
+        let lease = recovering(home).unwrap();
+        let mut other: Record = serde_json::from_str(&before).unwrap();
+        other.connection ^= 1;
+        fs::write(path(home), serde_json::to_vec(&other).unwrap()).unwrap();
+        assert!(lease.release(crate::recovery::Evidence::fixture()).is_err());
+        drop(lease);
+        assert_eq!(kept_records(home), 0);
+        assert!(load(&path(home)).unwrap() == Some(other));
+        assert!(client(home, true).is_err());
+    }
+
+    /// The one exception to the general disk error test below. All reports had returned, and a
+    /// shared Solid had settled as well. The end is on the disk and stays there,
+    /// because the error also stops the return to the earlier record.
+    #[test]
+    fn an_end_that_reached_the_disk_counts_if_it_cannot_be_withdrawn() {
+        let _alone = no_spawning();
+        for (faults, admitted) in [
+            (vec![Fault::No, Fault::No, Fault::ReadOnly], false),
+            (vec![Fault::No, Fault::No, Fault::No, Fault::ReadOnly], true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let j = client(home, true).unwrap();
+            FAULTS.set(faults);
+            assert!(j
+                .run(Target::Profile(1), || {
+                    let mut payload = [0; 64];
+                    payload[..2].copy_from_slice(&[4, 1]);
+                    j.before_send(&payload).map_err(|e| e.to_string())?;
+                    j.after_send().map_err(|e| e.to_string())
+                })
+                .is_err());
+            assert!(j.healthy().is_err());
+            read_only(path(home).parent().unwrap(), false);
+            drop(j);
+            let phase = load(&path(home)).unwrap().unwrap().phase;
+            assert_eq!(phase == Phase::Completed, admitted);
+            assert_eq!(client(home, true).is_ok(), admitted);
+        }
+    }
+
+    #[test]
     fn an_interrupted_release_leaves_the_stop() {
         let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
@@ -1789,7 +1838,66 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_error_never_admits_a_possibly_sent_change_of_any_operation() {
+        let _alone = no_spawning();
+        for (target, command) in [
+            (Target::Pair(0, 0), 0x1a),
+            (Target::Profile(1), 4),
+            (Target::Pair(2, 1), 0x11),
+            (Target::Switch(1, 2), 5),
+            (Target::Calibration, 0x1c),
+            (Target::Reset, 2),
+            (Target::Visualization, 0x1b),
+        ] {
+            // Syncs in order: Prepared, Submitting, Submitted, Completed.
+            for failing in 0..4 {
+                let tmp = tempfile::tempdir().unwrap();
+                let home = tmp.path();
+                let j = client(home, true).unwrap();
+                let mut payload = [0; 64];
+                payload[0] = command;
+                match target {
+                    Target::Pair(p, l) if command == 0x1a => payload[1] = l << 4 | p,
+                    Target::Profile(p) => payload[1] = p,
+                    Target::Switch(p, l) => payload[1..3].copy_from_slice(&[p, l]),
+                    _ => (),
+                }
+                let mut faults = vec![Fault::No; failing];
+                faults.push(Fault::Error);
+                FAULTS.set(faults);
+                let mut sent = false;
+                let result = j.run(target, || {
+                    j.before_send(&payload).map_err(|e| e.to_string())?;
+                    sent = true;
+                    j.after_send().map_err(|e| e.to_string())?;
+                    if let Target::Switch(p, l) = target {
+                        observed(&j, p, l);
+                    }
+                    Ok(())
+                });
+                let case = format!("{target:?} {failing}");
+                assert!(result.is_err() && FAULTS.take().is_empty(), "{case}");
+                assert_eq!(sent, failing >= 2, "{case}");
+                // This handle is finished either way.
+                assert!(j.healthy().is_err(), "{case}");
+                drop(j);
+                for manual in [true, false] {
+                    assert_eq!(client(home, manual).is_err(), sent, "{case}");
+                }
+                assert_eq!(
+                    standing_at(home).unwrap() != Standing::Clear,
+                    sent,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_record_is_bound_to_its_keyboard_and_connection() {
+        // Published FNV-1a values. A changed fingerprint would orphan records.
+        assert_eq!(tag("a"), 0xaf63dc4c8601ec8c);
+        assert_eq!(connection_tag("foo", Path::new("bar")), 0x85944171f73967e8);
         let r = Recorded::fixture("a", Path::new("x"));
         assert!(r.same_device("a") && !r.same_device("b"));
         assert!(r.same_connection(Path::new("x")) && !r.same_connection(Path::new("y")));

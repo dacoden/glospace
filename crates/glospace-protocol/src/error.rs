@@ -74,6 +74,6 @@ pub enum GmmkError {
     #[error("HID report is too large: {0} bytes")]
     ReportTooLarge(usize),
 
-    #[error("GMMK 3 PRO HE visualization input endpoint (interface 1) not found")]
+    #[error("The keyboard's input interface (interface 1) was not found, or access to it is not permitted")]
     VisualizationInterfaceNotFound,
 }

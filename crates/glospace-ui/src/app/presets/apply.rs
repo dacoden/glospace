@@ -76,7 +76,7 @@ impl GloSpaceApp {
         let blocked = match &plan {
             Err(e) => Some(e.clone()),
             Ok(ops) if glospace_core::shared_solid::permitted(ops).is_err() => {
-                Some(glospace_core::shared_solid::NOT_IN_THIS_BUILD.into())
+                glospace_core::shared_solid::blocked(ops)
             }
             _ if self.stop.is_some() => Some("Keyboard access is paused.".into()),
             Ok(ops) if ops.is_empty() => Some(

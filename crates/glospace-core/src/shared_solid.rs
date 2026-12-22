@@ -36,7 +36,7 @@ pub const NOTICE_TITLE: &str = "Before your first color change";
 pub const NOTICE: [&str; 4] = [
     "Your keyboard has one Solid color. Every profile that uses Solid shows it. Keys with their own color keep it.",
     "The keyboard saves it by rewriting part of its settings. If the cable or power fails during that, stored settings can be lost, including key assignments and macros. GloSpace cannot read or restore them.",
-    "This takes about 15 seconds. Leave the cable, Fn, profile and knob controls alone until it finishes.",
+    "This takes about 20 seconds. Leave the cable, Fn, profile and knob controls alone until it finishes.",
     "If the result is unclear, GloSpace pauses access to the keyboard. Keep it connected and follow the steps shown.",
 ];
 
@@ -79,11 +79,19 @@ pub fn restart_text(why: glospace_protocol::recovery::Restart) -> &'static str {
         Restart::PortLost => {
             "The USB hub was disconnected as well. Unplug only the keyboard. The steps start again."
         }
+        Restart::PortTaken => {
+            "Another device was in the keyboard's USB port. Leave that port empty. The steps start again."
+        }
     }
 }
 
 /// Raise the number when the notice changes in substance. It is then shown again.
 const NOTICE_FILE: &str = "shared-solid-notice-1";
+
+/// Whether this build can apply anything at all.
+pub const fn enabled() -> bool {
+    glospace_protocol::shared_solid_enabled()
+}
 
 /// Shared by the interface, the command line and the executor below, so that
 /// no client can offer what another one would refuse.
@@ -102,6 +110,24 @@ pub fn is_solid(preset: &crate::presets::Preset, (p, l): (u8, u8)) -> bool {
         .and_then(|plan| plan.into_operations())
         .and_then(|ops| crate::planner::shared_solid(&ops))
         .is_ok_and(|solid| solid.is_some())
+}
+
+/// After an unclear change a person must see the lights go out and come back.
+/// An entirely dark keyboard could never be released again.
+pub const DARK: &str = "Choose a color and brightness that you can see. Zero brightness and very dark colors cannot be applied in this alpha.";
+/// Least value of the strongest color channel. An assumption, not a measured
+/// limit. Every brightness above zero already has a clear step.
+pub(crate) const VISIBLE: u8 = 0x40;
+
+/// Why these operations cannot be applied, if so.
+pub fn blocked(operations: &[HardwareOperation]) -> Option<String> {
+    let reason = permitted(operations).err()?;
+    let dark = reason == DARK && glospace_protocol::shared_solid_enabled();
+    Some(if dark {
+        reason
+    } else {
+        NOT_IN_THIS_BUILD.into()
+    })
 }
 
 /// Short reason beside a disabled Apply.
@@ -207,9 +233,9 @@ mod tests {
     fn zone(target: LightingTarget) -> HardwareOperation {
         HardwareOperation::SetZoneLighting {
             target,
-            red: 1,
-            green: 2,
-            blue: 3,
+            red: 0x12,
+            green: 0x34,
+            blue: 0xff,
             brightness_percent: 40,
         }
     }
@@ -238,6 +264,35 @@ mod tests {
         ] {
             assert_eq!(permitted(&other).is_ok(), MANUAL_CONFIGURATION, "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_dark_solid_is_refused_because_recovery_needs_visible_lights() {
+        use glospace_protocol::shared_solid_enabled;
+        let solid = |rgb: [u8; 3], brightness_percent| {
+            let [red, green, blue] = rgb;
+            [HardwareOperation::SetZoneLighting {
+                target: LightingTarget::Keybed,
+                red,
+                green,
+                blue,
+                brightness_percent,
+            }]
+        };
+        for (rgb, brightness) in [([0; 3], 40), ([255; 3], 0), ([0x3f; 3], 100)] {
+            let dark = solid(rgb, brightness);
+            assert_eq!(permitted(&dark), Err(DARK.into()));
+            let shown = if shared_solid_enabled() {
+                DARK
+            } else {
+                NOT_IN_THIS_BUILD
+            };
+            assert_eq!(blocked(&dark).as_deref(), Some(shown));
+        }
+        assert_eq!(
+            blocked(&solid([0, 0, 0x40], 5)).is_none(),
+            shared_solid_enabled()
+        );
     }
 
     #[test]

@@ -20,7 +20,8 @@ pub(super) fn panel(
         || "unknown".into(),
         |(p, l)| format!("P{} / L{}", p + 1, l + 1),
     );
-    ui.strong(if glospace_core::MANUAL_CONFIGURATION {
+    let can_apply = glospace_core::shared_solid::enabled();
+    ui.strong(if can_apply {
         "Planned operations"
     } else {
         "Planned operations · offline preview"
@@ -160,7 +161,7 @@ pub(super) fn panel(
             Err(reason)=>{ui.label(reason);}
         }
     });
-    if !glospace_core::MANUAL_CONFIGURATION {
+    if !can_apply {
         return;
     }
     ui.strong("Last Apply on this connection");
