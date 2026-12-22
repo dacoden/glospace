@@ -4,9 +4,6 @@
 //! can change a stored value, a capability or an operation plan.
 use eframe::egui::{self, vec2, Color32, CornerRadius, Stroke, Visuals};
 
-/// Shown beside the wordmark. Set to None for a release without a stage label.
-pub(super) const RELEASE_STAGE: Option<&str> = Some("alpha");
-
 const fn rgb(hex: u32) -> Color32 {
     let [_, r, g, b] = hex.to_be_bytes();
     Color32::from_rgb(r, g, b)
@@ -15,9 +12,28 @@ const fn rgb(hex: u32) -> Color32 {
 /// Keyboard frame and keycap neutrals. The drawn board stays dark in every theme.
 pub(crate) const BOARD: Color32 = rgb(0x0D1318);
 const OUTLINE: Color32 = rgb(0x414956);
-const BADGE_FILL: Color32 = rgb(0x43205D);
-const BADGE_LINE: Color32 = rgb(0xA66ACB);
-const BADGE_TEXT: Color32 = rgb(0xF7EAFF);
+
+/// One accent per release stage. The pill beside the wordmark and every filled
+/// slider track read it, so a new stage changes both by changing RELEASE.
+/// Warnings, errors and unsaved edits have their own colors in Palette.
+pub(super) struct Stage {
+    /// None leaves out the pill and keeps the accent.
+    label: Option<&'static str>,
+    fill: Color32,
+    line: Color32,
+    text: Color32,
+}
+
+/// Purple. Blue is intended for beta. A stable accent has not been approved.
+const ALPHA: Stage = Stage {
+    label: Some("alpha"),
+    fill: rgb(0x43205D),
+    line: rgb(0xA66ACB),
+    text: rgb(0xF7EAFF),
+};
+
+/// The active stage. A test keeps it in step with the package version.
+pub(super) const RELEASE: Stage = ALPHA;
 
 /// Colors with a role that egui's own visuals do not name.
 #[derive(Clone, Copy)]
@@ -26,7 +42,6 @@ pub(crate) struct Palette {
     pub workspace: Color32,
     pub surface: Color32,
     pub outline: Color32,
-    pub accent: Color32,
     pub secondary: Color32,
     /// Amber for unsaved edits, readable as small text.
     pub attention: Color32,
@@ -40,7 +55,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             workspace: rgb(0x141925),
             surface: rgb(0x1D2532),
             outline: OUTLINE,
-            accent: rgb(0xA34DD1),
             secondary: rgb(0xAEB4BE),
             attention: rgb(0xF2B84B),
             hatch: rgb(0x252E3C),
@@ -52,7 +66,6 @@ pub(crate) fn palette(visuals: &Visuals) -> Palette {
             workspace: rgb(0xFDFDFE),
             surface: rgb(0xF2F4F7),
             outline: rgb(0xB9BFC9),
-            accent: rgb(0x8A3FB8),
             secondary: rgb(0x565D68),
             attention: rgb(0x9A5200),
             hatch: rgb(0xE1E5EB),
@@ -125,17 +138,18 @@ pub(super) fn workspace_frame(visuals: &Visuals) -> egui::Frame {
         .corner_radius(10)
 }
 
-/// Same track and handle for every slider. Navigation and selection stay blue.
+/// Same track and handle for every slider. The filled part takes the release
+/// accent, the handle stays neutral. Navigation and selection stay blue.
 pub(super) fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
     // Swap the style in place. A nested Ui would change wrapping and widget IDs.
     let saved = ui.style().clone();
-    let accent = palette(ui.visuals()).accent;
     let v = ui.visuals_mut();
     v.slider_trailing_fill = true;
-    v.selection.bg_fill = accent;
+    v.selection.bg_fill = RELEASE.fill;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.45 };
-    v.widgets.hovered.bg_fill = accent.gamma_multiply(0.85).to_opaque();
-    v.widgets.active.bg_fill = accent;
+    let (rail, ink) = (v.widgets.inactive.bg_fill, v.text_color());
+    v.widgets.hovered.bg_fill = rail.lerp_to_gamma(ink, 0.22);
+    v.widgets.active.bg_fill = rail.lerp_to_gamma(ink, 0.4);
     let response = ui.add(slider);
     ui.set_style(saved);
     response
@@ -184,23 +198,23 @@ pub(super) fn stepped(ui: &mut egui::Ui, shown: u8, values: &[u8], label: &str) 
 }
 
 pub(super) fn stage_badge(ui: &mut egui::Ui) {
-    let Some(stage) = RELEASE_STAGE else { return };
+    let Some(stage) = RELEASE.label else { return };
     let text = ui.painter().layout_no_wrap(
         stage.to_owned(),
         egui::FontId::proportional(12.),
-        BADGE_TEXT,
+        RELEASE.text,
     );
     let size = text.size() + vec2(15., 4.);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().rect(
         rect,
         CornerRadius::same((size.y / 2.) as u8),
-        BADGE_FILL,
-        Stroke::new(1., BADGE_LINE),
+        RELEASE.fill,
+        Stroke::new(1., RELEASE.line),
         egui::StrokeKind::Inside,
     );
     ui.painter()
-        .galley(rect.center() - text.size() / 2., text, BADGE_TEXT);
+        .galley(rect.center() - text.size() / 2., text, RELEASE.text);
     if !glospace_core::MANUAL_CONFIGURATION {
         response.on_hover_text(glospace_core::OBSERVATION_ONLY);
     }
@@ -248,9 +262,46 @@ mod tests {
     fn stage_label_matches_a_prerelease_package() {
         let pre = env!("CARGO_PKG_VERSION_PRE");
         assert!(
-            pre.is_empty() || RELEASE_STAGE == pre.split('.').next(),
-            "update RELEASE_STAGE for {pre}"
+            pre.is_empty() || RELEASE.label == pre.split('.').next(),
+            "update RELEASE for {pre}"
         );
+    }
+
+    #[test]
+    fn slider_fill_is_the_pill_color_and_the_handle_stays_distinct() {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            install(&ctx, false);
+            ctx.set_theme(theme);
+            let mut value = 50.;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let before = ui.style().clone();
+                stage_badge(ui);
+                slider(ui, egui::Slider::new(&mut value, 0. ..=100.));
+                assert_eq!(*ui.style(), before, "the accent must not leak");
+            });
+            output.textures_delta.clear();
+            let rects: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+                .collect();
+            // The pill and the filled track, both exactly this color.
+            let accented = rects.iter().filter(|r| r.fill == RELEASE.fill).count();
+            assert_eq!(accented, 2, "{theme:?}");
+            // The light or dark handle edge marks the value on either side of it.
+            let v = &ctx.style_of(theme).visuals;
+            for state in [&v.widgets.inactive, &v.widgets.hovered, &v.widgets.active] {
+                let edge = state.fg_stroke.color;
+                assert!(
+                    contrast(edge, v.widgets.inactive.bg_fill) >= 3.,
+                    "{theme:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -274,9 +325,7 @@ mod tests {
             assert!(contrast(w.fg_stroke.color, w.weak_bg_fill) >= 4.5);
         }
         assert!(contrast(v.selection.stroke.color, v.selection.bg_fill) >= 4.5);
-        assert!(contrast(BADGE_TEXT, BADGE_FILL) >= 4.5);
-        // Graphical parts: filled track against its rail, focus ring against the page.
-        assert!(contrast(p.accent, v.widgets.inactive.bg_fill) >= 1.9);
+        assert!(contrast(RELEASE.text, RELEASE.fill) >= 4.5);
         assert!(contrast(v.widgets.active.bg_stroke.color, p.workspace) >= 3.);
         let light = ctx.style_of(egui::Theme::Light);
         let p = palette(&light.visuals);
