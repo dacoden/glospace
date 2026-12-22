@@ -221,6 +221,7 @@ impl GloSpaceApp {
                 .id(debug.with("window"))
                 .open(&mut open)
                 .default_width(510.)
+                .default_height(640.)
                 .vscroll(true)
                 .show(ui.ctx(), |ui| {
                     super::debug::panel(ui, self, preset, &plan, blocked.as_deref())
