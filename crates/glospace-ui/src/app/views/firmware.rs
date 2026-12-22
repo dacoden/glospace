@@ -141,6 +141,8 @@ impl GloSpaceApp {
         });
         ui.separator();
         ui.collapsing("Calibration", |ui| {
+            ui.small("Replaces the stored rest and full-press sensor references. No undo is known. Needed only after changing switches, after a firmware update or for keys that stopped responding.");
+            ui.small("Start: keep every key released. Capture: press each key fully, typing is ignored. Confirm: save and resume typing. Never leave a capture unconfirmed.");
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.is_busy(), egui::Button::new("Start"))

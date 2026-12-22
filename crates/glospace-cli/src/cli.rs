@@ -243,18 +243,24 @@ pub(crate) enum Commands {
         keys: Vec<PerKeyColorSpec>,
     },
 
-    /// Send a CORE calibration transition (1 starts, 3 calibrates, 4 confirms)
+    /// Replace the stored sensor references, one step at a time. No undo is known
+    ///
+    /// 1 records rest positions and saves them. Keep all keys released. 3 starts
+    /// recording full presses. 4 saves them. Typing is ignored from 3 until 4.
     #[command(hide = !glospace_protocol::MANUAL_CONFIGURATION)]
     Calibrate {
         #[arg(short, long)]
         stage: u8,
     },
 
-    /// Run CORE's stage-1 + stage-2 calibration startup sequence
+    /// Record and save rest positions, replacing the stored ones. Keep all keys released
     #[command(hide = !glospace_protocol::MANUAL_CONFIGURATION)]
     CalibrateFull,
 
-    /// Briefly stream actuation visualization, then automatically disable it
+    /// Show how far a moving key is pressed for a few seconds, then switch off
+    ///
+    /// Reports a processed position from 0 to 40, not a distance in mm. Let it
+    /// finish. An interrupted command cannot switch the keyboard's mode off.
     #[command(hide = !glospace_protocol::MANUAL_CONFIGURATION)]
     Visualization {
         #[arg(long)]

@@ -19,6 +19,20 @@ The `0.1.0-alpha.1` developer preview permits **observation and local files**. I
 
 Prior physical successes describe normal operation of particular development builds. A settings save interrupted inside the keyboard may affect multiple configuration groups. A damaged lighting override marker may cause all nine travel contexts to initialize. The fault frequency and service recovery boundary are unknown. This is why the alpha withholds even previously tested manual setters.
 
+## Travel display and switch calibration
+
+Both exist in the vendor's software. Both stay **unavailable** here. The descriptions come from reading one archived firmware version (RFv200) and the vendor application. Neither has been tested on hardware by this project.
+
+| | What it is | What to know |
+|---|---|---|
+| Actuation setting | The depth at which a key registers, 0.1–3.7 mm. An ordinary editable preference. | Does not measure or calibrate anything. |
+| Travel display ("visualization") | A temporary mode in which the keyboard reports how far a moving key is pressed, from 0 to 40 steps. The percentage is that step divided by 40. | A processed position, neither a raw sensor reading nor a measured distance in mm. The report does not say which key moved. Rest-position tracking pauses while it is on. |
+| Switch calibration | The keyboard records each sensor's rest position with all keys released, then its deepest reading while you press keys fully. It stores both and uses them to work out travel. | Replaces the stored references. No backup or undo is known. Typing is ignored while a capture step is open. |
+
+**Typing and the travel display.** An early development build was reported to stop typing until the keyboard was reconnected, with lighting still working. In the archived firmware the travel display alone does not block typing. An unfinished calibration step does, with the same symptoms. The cause of that report is not established, so the display stays disabled. The mode is held in memory only, but a program that is killed cannot switch it off.
+
+**Who needs calibration?** The vendor suggests it after replacing switches, after a firmware update or when keys stop responding. If your keys work normally there is no reason to run it, and changing actuation or Rapid Trigger does not require it. Use the vendor's application and complete every step.
+
 ## Before use
 
 1. Close incompatible versions, including any previous observation service and desktop autostarts, between operations. If a submission may be pending, stop here and follow the recovery section. Do not mix builds. Keep the existing transaction state across any upgrade.
