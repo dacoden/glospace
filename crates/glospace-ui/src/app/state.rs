@@ -80,6 +80,8 @@ pub(super) struct PendingTarget {
     pub path: String,
     pub connection: u64,
     pub polling: Option<(usize, u32)>,
+    /// Set for one shared Solid: the editor that shows its result.
+    pub solid: Option<Scope>,
     pub receipt: Option<String>,
 }
 pub(crate) struct GloSpaceApp {
@@ -126,4 +128,12 @@ pub(crate) struct GloSpaceApp {
     pub(super) notice: Option<Notice>,
     pub(super) visualization_seconds: u64,
     pub(super) confirm_reset: bool,
+    /// Loaded once. Nothing here grants access, the executor checks again.
+    pub(super) solid_notice_accepted: bool,
+    pub(super) solid_notice: Option<eframe::egui::Id>,
+    /// Present while one shared Solid is running.
+    pub(super) solid_stage: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
+    pub(super) close_requested: bool,
+    pub(super) stop: Option<glospace_core::Stop>,
+    pub(super) recovery: Option<super::recovery::Recovery>,
 }

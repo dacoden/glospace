@@ -9,7 +9,11 @@ pub mod model;
 pub mod monitor;
 pub mod planner;
 pub mod presets;
-pub use glospace_protocol::{ProcessLock, MANUAL_CONFIGURATION, OBSERVATION_ONLY};
+pub mod shared_solid;
+pub use glospace_protocol::{
+    recovery, shared_solid_enabled, standing, ProcessLock, Standing, Stop, MANUAL_CONFIGURATION,
+    OBSERVATION_ONLY, SHARED_SOLID,
+};
 
 #[cfg(feature = "firmware-check")]
 pub use backend::read_device_snapshot;

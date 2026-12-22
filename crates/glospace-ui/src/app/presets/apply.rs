@@ -75,7 +75,10 @@ impl GloSpaceApp {
         });
         let blocked = match &plan {
             Err(e) => Some(e.clone()),
-            _ if !glospace_core::MANUAL_CONFIGURATION => Some("Local editing only".into()),
+            Ok(ops) if glospace_core::shared_solid::permitted(ops).is_err() => {
+                Some(glospace_core::shared_solid::NOT_IN_THIS_BUILD.into())
+            }
+            _ if self.stop.is_some() => Some("Keyboard access is paused.".into()),
             Ok(ops) if ops.is_empty() => Some(
                 if snapshot.polling_rate_hz != preset.polling_rate_hz {
                     "Polling rate already sent."
@@ -137,7 +140,13 @@ impl GloSpaceApp {
         #[cfg(test)]
         ui.data_mut(|d| d.insert_temp(egui::Id::new("apply-owner"), owner));
         let state = match self.apply_feedback {
-            Some(ApplyFeedback::Applying(key)) if key == owner && self.is_busy() => "Applying",
+            Some(ApplyFeedback::Applying(key)) if key == owner && self.is_busy() => {
+                if self.solid_processing() {
+                    "Processing"
+                } else {
+                    "Applying"
+                }
+            }
             Some(ApplyFeedback::Applied(key, until))
                 if key == owner
                     && (matches_target
@@ -193,7 +202,7 @@ impl GloSpaceApp {
                         let apply = ui
                             .add_enabled(enabled, egui::Button::new(state))
                             .on_hover_text("Send the displayed settings to the active target")
-                            .on_disabled_hover_text(if glospace_core::MANUAL_CONFIGURATION {
+                            .on_disabled_hover_text(if glospace_core::shared_solid_enabled() {
                                 blocked
                                     .as_deref()
                                     .unwrap_or("Wait for the current operation.")
@@ -201,7 +210,7 @@ impl GloSpaceApp {
                                 glospace_core::OBSERVATION_ONLY
                             })
                             .clicked();
-                        if state == "Applying" {
+                        if matches!(state, "Applying" | "Processing") {
                             ui.spinner();
                         }
                         let save = ui
@@ -228,6 +237,17 @@ impl GloSpaceApp {
                 });
         }
         ui.data_mut(|d| d.insert_temp(debug, open));
+        let solid = plan
+            .as_ref()
+            .is_ok_and(|ops| matches!(glospace_core::planner::shared_solid(ops), Ok(Some(_))));
+        let mut clicked = clicked;
+        if clicked && enabled && solid && !self.solid_notice_accepted {
+            self.solid_notice = Some(owner);
+            clicked = false;
+        }
+        if self.solid_notice == Some(owner) {
+            clicked = enabled && self.solid_notice_window(ui.ctx());
+        }
         if clicked && enabled {
             let submission = super::super::state::Submission {
                 profile: p,
@@ -243,6 +263,7 @@ impl GloSpaceApp {
             );
             if let Some(target) = self.pending_target.as_mut() {
                 target.submission = Some(submission);
+                target.solid = solid.then_some(scope);
                 self.apply_feedback = Some(ApplyFeedback::Applying(owner));
                 self.job_label = None;
                 self.notice = None;
@@ -251,5 +272,39 @@ impl GloSpaceApp {
             }
         }
         save
+    }
+
+    /// Shown once, before the first shared Solid. True when it was accepted.
+    fn solid_notice_window(&mut self, ctx: &egui::Context) -> bool {
+        use glospace_core::shared_solid::{NOTICE, NOTICE_TITLE};
+        let (mut accept, mut cancel) = (false, false);
+        egui::Window::new(NOTICE_TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(420.);
+                for text in NOTICE {
+                    ui.label(text);
+                    ui.add_space(4.);
+                }
+                ui.horizontal(|ui| {
+                    accept = ui.button("I understand, apply").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if accept {
+            #[cfg(not(test))]
+            if let Err(e) = glospace_core::shared_solid::accept_notice() {
+                self.status = e;
+                self.solid_notice = None;
+                return false;
+            }
+            self.solid_notice_accepted = true;
+        }
+        if accept || cancel {
+            self.solid_notice = None;
+        }
+        accept
     }
 }

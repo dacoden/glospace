@@ -153,6 +153,20 @@ fn scenes() -> Vec<Scene> {
             }),
             ..scene("review-legends-breathing", Lighting, (820, 660))
         },
+        // The notice opens only where the build may apply a shared Solid.
+        Scene {
+            clicks: &["Apply"],
+            effect: Some(PresetLighting::Zones {
+                keybed: Some(color([0, 255, 0], 40)),
+                side: None,
+            }),
+            ..scene("review-solid-notice", Lighting, (1080, 826))
+        },
+        scene("review-paused-banner", Lighting, (1080, 826)),
+        Scene {
+            clicks: &["Recover"],
+            ..scene("review-paused-recover", Overview, (560, 510))
+        },
     ]
 }
 
@@ -205,6 +219,13 @@ fn fixture(scene: &Scene) -> GloSpaceApp {
     app.observe_hardware("fixture", (0, 0), true);
     app.open_for_snapshot(scene.edited);
     app.page = scene.page;
+    app.solid_notice_accepted = false;
+    if scene.name.starts_with("review-paused") {
+        app.stop = Some(glospace_core::Stop {
+            reason: "The keyboard did not confirm the end of a color change.",
+            recoverable: true,
+        });
+    }
     app
 }
 
@@ -360,7 +381,7 @@ fn render(scene: &Scene, folder: &Path) {
             .unwrap()
             .native_pixels_per_point = Some(scene.scale);
         let mut output = ctx.run_ui(input, |ui| app.workspace(ui));
-        assert!(!app.is_busy(), "a snapshot must never start a job");
+        assert!(app.receiver.is_none(), "a snapshot must never start a job");
         labels.clear();
         for shape in &output.shapes {
             if let egui::Shape::Text(text) = &shape.shape {

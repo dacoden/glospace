@@ -4,7 +4,9 @@
 # Run from the root of the source preview. No device, service or network required.
 set -eu
 policy=crates/glospace-protocol/src/distribution.rs
-if [ "$(sed '/^\/\//d' "$policy")" != 'pub const MANUAL_CONFIGURATION: bool = false;' ]; then
+expected='pub const MANUAL_CONFIGURATION: bool = false;
+pub const SHARED_SOLID: bool = false;'
+if [ "$(sed '/^\/\//d' "$policy")" != "$expected" ]; then
     echo "Expected the fixed observation-only developer preview." >&2
     exit 1
 fi

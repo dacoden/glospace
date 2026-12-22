@@ -24,6 +24,9 @@ pub struct SupportedDevice {
     pub product_id: u16,
 }
 
+const UNREVIEWED_LABELS: &str =
+    "This keyboard does not report the firmware versions reviewed for this change.";
+
 fn stable_device_identity(path: &str, serial_number: Option<&str>) -> String {
     if let Some(serial_number) = serial_number.filter(|serial| !serial.is_empty()) {
         return serial_number.to_owned();
@@ -150,11 +153,7 @@ impl GmmkDevice {
             return Err(GmmkError::InvalidDevicePath(path.to_owned()));
         }
 
-        let link =
-            sysfs_device_link(path).ok_or_else(|| GmmkError::InvalidDevicePath(path.into()))?;
-        let generation = link
-            .canonicalize()
-            .map_err(|_| GmmkError::InvalidDevicePath(path.into()))?;
+        let generation = connection_instance(path)?;
         let lock_name = selected.instance_id.as_str();
         let transaction = if manual {
             ProcessLock::acquire_manual_transaction(lock_name)?
@@ -162,9 +161,41 @@ impl GmmkDevice {
             ProcessLock::acquire(lock_name)?
         };
         let journal = crate::transaction::Journal::open(lock_name, &generation, manual)?;
+        let input = crate::MANUAL_CONFIGURATION || (manual && crate::shared_solid_enabled());
+        Self::open_leased(api, target, generation, transaction, journal, input)
+    }
+
+    /// Open one connection of a keyboard whose stop is being recovered. The
+    /// journal of that stop admits queries only.
+    pub(crate) fn open_stopped(
+        api: &HidApi,
+        selected: &SupportedDevice,
+        generation: std::path::PathBuf,
+        journal: crate::transaction::Journal,
+    ) -> Result<Self, GmmkError> {
+        let changed = || GmmkError::InvalidDevicePath(selected.path.clone());
+        let target = api
+            .device_list()
+            .find(|d| d.path().to_bytes() == selected.path.as_bytes() && observable(d))
+            .ok_or_else(changed)?;
+        let transaction = ProcessLock::acquire_manual_transaction(&selected.instance_id)?;
+        Self::open_leased(api, target, generation, transaction, journal, true)
+    }
+
+    fn open_leased(
+        api: &HidApi,
+        target: &DeviceInfo,
+        generation: std::path::PathBuf,
+        transaction: ProcessLock,
+        journal: crate::transaction::Journal,
+        input: bool,
+    ) -> Result<Self, GmmkError> {
+        let path = &*target.path().to_string_lossy();
+        let link =
+            sysfs_device_link(path).ok_or_else(|| GmmkError::InvalidDevicePath(path.into()))?;
         check_instance(path, &link, &generation)?;
         let device = target.open_device(api)?;
-        let visualization_device = if crate::MANUAL_CONFIGURATION {
+        let visualization_device = if input {
             input_device(api, target).and_then(|candidate| candidate.open_device(api).ok())
         } else {
             None
@@ -196,33 +227,54 @@ impl GmmkDevice {
         action: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         crate::require_manual_configuration()?;
+        self.run_checked(target, action)
+    }
+
+    fn run_checked<T>(
+        &self,
+        target: crate::Target,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         self.journal.run(target, || {
-            let value = action()?;
-            self.check_connection().map_err(|e| e.to_string())?;
-            Ok(value)
+            let value = action().and_then(|value| {
+                self.check_connection()
+                    .map(|_| value)
+                    .map_err(|e| e.to_string())
+            });
+            if value.is_err()
+                && connection_instance(&self.path).ok().as_ref() != Some(&self.generation)
+            {
+                self.journal.note_connection_lost();
+            }
+            value
         })
     }
 
-    /// Narrow an existing submission and bind its diagnostic assessment to
-    /// the same connection. No HID exchange. The legacy manual policy stays
-    /// separate from qualification for any future distribution.
-    pub fn restrict_to_shared_solid(
-        &self,
-        expected: crate::solid::SharedSolid,
-    ) -> Result<(), String> {
+    /// After a failed submission: whether the change was possibly sent.
+    pub fn unresolved(&self) -> bool {
+        self.journal.unresolved()
+    }
+
+    /// Bind the one admitted payload to the labels of this connection.
+    /// No HID exchange.
+    fn restrict_to_shared_solid(&self, expected: crate::solid::SharedSolid) -> Result<(), String> {
         let observation = self.version_evidence().map_err(|e| e.to_string())?;
+        let qualification = expected.qualification(observation);
+        if !qualification.eligible() {
+            return Err(UNREVIEWED_LABELS.into());
+        }
         self.journal
-            .restrict_solid(expected.qualification(observation))
+            .restrict_solid(qualification)
             .map_err(|e| e.to_string())
     }
 
-    /// Candidate release path for one shared Solid. Needs the reviewed labels
-    /// on this connection, the expected active pair and a settled save. Any
-    /// other outcome after submission stays a durable stop. One report, no
-    /// retry, no follow-up. Uses up the passive input of this handle.
-    /// `quiet` applies before and after. [`SaveWindow::QUIET`] is the minimum.
+    /// The only path for one shared Solid. Needs the reviewed labels on this
+    /// connection, the expected active pair and a settled save. Any other
+    /// outcome after submission stays a durable stop. One report, no retry,
+    /// no follow-up. Uses up the passive input of this handle. `quiet` can
+    /// lengthen the fixed intervals of [`SaveWindow`], never shorten them.
     ///
-    /// [`SaveWindow::QUIET`]: crate::solid::SaveWindow::QUIET
+    /// [`SaveWindow`]: crate::solid::SaveWindow
     pub fn submit_settled_solid(
         &mut self,
         pair: (u8, u8),
@@ -231,10 +283,10 @@ impl GmmkDevice {
         observe: &mut dyn FnMut(crate::solid::SolidStep) -> Result<(), String>,
     ) -> Result<(), String> {
         use crate::solid::session::{listen, settle_one};
-        crate::require_manual_configuration()?;
+        crate::require_shared_solid()?;
         let evidence = self.version_evidence().map_err(|e| e.to_string())?;
-        if evidence != crate::VersionEvidence::SupportPackageMatch {
-            return Err("Reviewed firmware labels not observed on this connection".into());
+        if !expected.qualification(evidence).eligible() {
+            return Err(UNREVIEWED_LABELS.into());
         }
         let input = self
             .visualization_device
@@ -245,7 +297,7 @@ impl GmmkDevice {
             // Dropping the receiver ends the reader, also on a panic.
             let (sender, receiver) = std::sync::mpsc::channel();
             scope.spawn(move || listen(&input, &sender));
-            link.0.submit(crate::Target::Pair(pair.0, pair.1), || {
+            link.0.run_checked(crate::Target::Pair(pair.0, pair.1), || {
                 settle_one(&link.0.journal, &link, pair, quiet, &receiver, observe)
             })
         })
@@ -303,7 +355,9 @@ impl GmmkDevice {
         payload: &[u8],
         delay_ms: u64,
     ) -> Result<(), GmmkError> {
-        crate::require_manual_configuration().map_err(|s| GmmkError::Coordination(s.into()))?;
+        if !crate::policy::Policy::BUILD.permits(self.journal.exact_solid()) {
+            return Err(GmmkError::Coordination(crate::OBSERVATION_ONLY.into()));
+        }
         if payload.len() >= 264 {
             return Err(GmmkError::ReportTooLarge(payload.len() + 1));
         }
@@ -360,6 +414,13 @@ fn sysfs_device_link(path: &str) -> Option<std::path::PathBuf> {
     Some(Path::new("/sys/class/hidraw").join(name).join("device"))
 }
 
+/// Changes with every USB enumeration, also at the same port and path.
+pub(crate) fn connection_instance(path: &str) -> Result<std::path::PathBuf, GmmkError> {
+    sysfs_device_link(path)
+        .and_then(|link| link.canonicalize().ok())
+        .ok_or_else(|| GmmkError::InvalidDevicePath(path.into()))
+}
+
 fn check_instance(path: &str, link: &Path, expected: &Path) -> Result<(), GmmkError> {
     if link.canonicalize().ok().as_deref() != Some(expected) {
         return Err(GmmkError::InvalidDevicePath(path.into()));
@@ -367,7 +428,7 @@ fn check_instance(path: &str, link: &Path, expected: &Path) -> Result<(), GmmkEr
     Ok(())
 }
 
-fn usb_parent(path: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn usb_parent(path: &str) -> Option<std::path::PathBuf> {
     let device = sysfs_device_link(path)?.canonicalize().ok()?;
     device
         .ancestors()

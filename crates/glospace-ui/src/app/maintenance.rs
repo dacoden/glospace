@@ -25,6 +25,9 @@ impl GloSpaceApp {
         if self.foreground_lock.is_none() {
             self.foreground_lock = glospace_core::ProcessLock::acquire("foreground-ui").ok();
         }
+        if !self.is_busy() {
+            self.refresh_stop();
+        }
         self.accept_monitor_status(glospace_core::monitor::MonitorStatus::read().ok().flatten());
     }
 

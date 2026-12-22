@@ -438,6 +438,7 @@ fn recorded_success_requires_same_unique_connection() {
     app.selected_device_id = Some(ID.into());
     for stale in [false, true] {
         app.pending_target = Some(crate::app::state::PendingTarget {
+            solid: None,
             submission: None,
             polling: None,
             id: ID.into(),
@@ -556,6 +557,7 @@ fn failed_apply_is_a_failure_in_debug_until_disconnect() {
     app.devices.push(descriptor(ID));
     app.selected_device_id = Some(ID.into());
     app.pending_target = Some(crate::app::state::PendingTarget {
+        solid: None,
         submission: None,
         polling: None,
         id: ID.into(),

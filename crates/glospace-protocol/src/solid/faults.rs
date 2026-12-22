@@ -11,7 +11,7 @@ const fn ms(n: u64) -> Duration {
 }
 
 fn submitted(t: Instant) -> SaveWindow {
-    let mut w = SaveWindow::open(t, SaveWindow::QUIET);
+    let mut w = SaveWindow::open(t - ms(2000), SaveWindow::QUIET);
     assert_eq!(w.advance(t + ms(999), None), Wait(ms(1)));
     assert_eq!(w.advance(t + ms(1000), None), Submit);
     w.submitted(t + ms(1999), t + ms(2000));
@@ -30,9 +30,13 @@ fn only_one_complete_pair_and_a_quiet_margin_settle_a_save() {
     );
     assert!(matches!(w.advance(at(2100), Some(StatusStart)), Wait(_)));
     assert!(matches!(w.advance(at(5000), Some(StatusEnd)), Wait(_)));
-    assert_eq!(w.advance(at(6000), Some(OtherReport(Some(1)))), Wait(ms(0)));
-    assert!(matches!(w.advance(at(6000), None), Settled(_)));
-    assert!(matches!(w.advance(at(9000), None), Stop(_)));
+    assert_eq!(w.advance(at(6000), None), Wait(ms(9000)));
+    assert_eq!(
+        w.advance(at(15_000), Some(OtherReport(Some(1)))),
+        Wait(ms(0))
+    );
+    assert!(matches!(w.advance(at(15_000), None), Settled(_)));
+    assert!(matches!(w.advance(at(19_000), None), Stop(_)));
 
     let unexpected = [
         StatusStart,
@@ -94,17 +98,17 @@ fn reader_waits_out_the_window_and_keeps_errors() {
         })
     };
     let mut w = SaveWindow::open(t, SaveWindow::QUIET);
-    assert_eq!(replay(&mut w, &[(400, None), (1000, None)]), Ok(Submit));
-    w.submitted(t + ms(1999), t + ms(2000));
+    assert_eq!(replay(&mut w, &[(1000, None), (3000, None)]), Ok(Submit));
+    w.submitted(t + ms(3999), t + ms(4000));
     let save = [
-        (2100, Some(StatusStart)),
-        (4800, Some(StatusEnd)),
-        (5800, None),
+        (4100, Some(StatusStart)),
+        (5700, Some(StatusEnd)),
+        (15_700, None),
     ];
     assert!(matches!(replay(&mut w, &save), Ok(Settled(_))));
-    let mut w = submitted(t);
+    let mut w = submitted(t + ms(2000));
     assert_eq!(replay(&mut w, &save[..2]), Err("Input lost".into()));
-    let mut w = submitted(t);
+    let mut w = submitted(t + ms(2000));
     assert!(replay(&mut w, &save[1..]).is_err());
 }
 
@@ -113,7 +117,7 @@ fn a_longer_watch_keeps_the_stop_and_earlier_activity_is_never_the_start() {
     let t = Instant::now();
     let at = |n| t + ms(n);
     let open = || {
-        let mut w = SaveWindow::open(t, ms(10_000));
+        let mut w = SaveWindow::open(t, ms(10_000)); // longer than BEFORE
         assert_eq!(w.advance(at(9_999), None), Wait(ms(1)));
         assert_eq!(w.advance(at(10_000), None), Submit);
         w.submitted(at(10_100), at(10_104));

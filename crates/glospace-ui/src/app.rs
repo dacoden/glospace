@@ -9,6 +9,7 @@ mod messages;
 #[cfg(target_os = "linux")]
 mod pacing;
 mod presets;
+mod recovery;
 mod render;
 mod state;
 mod synchronization;

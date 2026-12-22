@@ -30,6 +30,7 @@ impl GloSpaceApp {
                         "Could not read the profile file. Saving and Apply disabled.",
                     );
                 }
+                self.paused_banner(ui);
                 // Editors draw their own feedback beside the preset it describes.
                 let notice = self.notice_for(
                     ui.ctx(),
@@ -127,6 +128,8 @@ impl eframe::App for GloSpaceApp {
                 .request_repaint_after(std::time::Duration::from_millis(500));
         }
         self.poll_job(ui.ctx());
+        self.poll_recovery();
+        self.hold_close(ui.ctx());
         self.refresh_pending_inventory(ui.ctx());
         if self.is_busy() {
             ui.ctx()

@@ -30,11 +30,60 @@ fn manual(path: Option<&str>, target: Option<(u8, u8)>, ops: &[Op]) -> Result<()
         let path = glospace_core::model::default_config_path();
         let config = glospace_core::model::AppConfig::load(&path)?;
         let _guard = config.lock_revision(&path)?;
-        glospace_core::presets::apply_selected(&config, &device, pair, ops)?;
+        glospace_core::presets::apply_selected(&config, &device, pair, ops, &mut |_| {})?;
     } else {
         // Unaddressed operations intentionally affect the current context.
         glospace_core::backend::execute_selected(&device, ops)?;
     }
+    Ok(())
+}
+
+/// Reads the device list, listens and asks. It sends no change.
+fn recover() -> Result<(), String> {
+    use glospace_core::{
+        recovery::{Health, StoppedKeyboard},
+        shared_solid::{restart_text, step_text, HEALTH, RECOVERED, RECOVERY_REASON},
+        standing, Standing,
+    };
+    glospace_protocol::require_shared_solid()?;
+    match standing().map_err(|e| e.to_string())? {
+        Standing::Clear => {
+            println!("Nothing to recover.");
+            return Ok(());
+        }
+        Standing::InUse => return Err("Another GloSpace program is working. Wait for it.".into()),
+        Standing::Stopped(stop) => println!("{}", stop.reason),
+    }
+    let ask = |question: &str| -> Result<bool, String> {
+        println!("{question}. Is that true? Type yes or no.");
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        Ok(answer.trim().eq_ignore_ascii_case("yes"))
+    };
+    let keyboard = StoppedKeyboard::lease()?;
+    println!("{RECOVERY_REASON}");
+    println!("Use another keyboard for this terminal, or answer after plugging it in again.");
+    let mut last = None;
+    let returned = keyboard.await_power_removal(&Default::default(), &mut |now| {
+        let text = (now.restarted.map(restart_text), step_text(now.step));
+        if last != Some(text) {
+            if let Some(why) = text.0.filter(|_| last.is_none_or(|l| l.0 != text.0)) {
+                println!("{why}");
+            }
+            println!("{}", text.1);
+            last = Some(text);
+        }
+    })?;
+    let health = Health {
+        same_keyboard: ask(HEALTH[0])?,
+        lights_went_out: ask(HEALTH[1])?,
+        works_normally: ask(HEALTH[2])?,
+    };
+    println!("Checking for about 10 seconds. Leave Fn, profile and knob controls alone.");
+    returned.finish(health)?;
+    println!("{RECOVERED}");
     Ok(())
 }
 
@@ -220,6 +269,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::TransactionStatus => {
             println!("{}", glospace_protocol::transaction_status()?);
+            return Ok(());
+        }
+        Commands::Recover => return recover().map_err(Into::into),
+        Commands::SharedSolidNotice { accept } => {
+            use glospace_core::shared_solid::{accept_notice, NOTICE, NOTICE_TITLE};
+            println!("{NOTICE_TITLE}");
+            for line in NOTICE {
+                println!("- {line}");
+            }
+            if *accept {
+                accept_notice()?;
+                println!("Accepted. This notice is not required again.");
+            } else {
+                println!("Run the same command with --accept to agree.");
+            }
             return Ok(());
         }
         Commands::MonitorStatus => {
@@ -480,6 +544,8 @@ fn other(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         | Commands::ConfigPath
         | Commands::ConfigBackup { .. }
         | Commands::TransactionStatus
+        | Commands::Recover
+        | Commands::SharedSolidNotice { .. }
         | Commands::MonitorStatus
         | Commands::ApplySaved { .. }
         | Commands::CheckFirmware { .. } => unreachable!(),

@@ -7,13 +7,11 @@ mod calibration;
 mod constants;
 mod coordination;
 mod distribution;
-pub use distribution::MANUAL_CONFIGURATION;
-pub const OBSERVATION_ONLY: &str =
-    "This alpha supports observation and local editing only. Hardware changes are disabled.";
-
-pub fn require_manual_configuration() -> Result<(), &'static str> {
-    MANUAL_CONFIGURATION.then_some(()).ok_or(OBSERVATION_ONLY)
-}
+pub use distribution::{MANUAL_CONFIGURATION, SHARED_SOLID};
+mod policy;
+pub use policy::{
+    require_manual_configuration, require_shared_solid, shared_solid_enabled, OBSERVATION_ONLY,
+};
 mod error;
 mod events;
 mod firmware;
@@ -22,11 +20,12 @@ pub mod macros;
 pub mod mapping;
 mod performance;
 mod profile;
+pub mod recovery;
 mod report;
 pub mod solid;
 mod transaction;
 mod transport;
-pub use transaction::{transaction_status, Target};
+pub use transaction::{standing, transaction_status, Standing, Stop, Target};
 mod visualization;
 
 pub use actuation::{

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 const DOMAIN: &str = "glospace-342d-e3f0-transaction";
 const STOP: &str = "Interrupted or uncertain keyboard transaction. Stop without retry. Run glospace-cli transaction-status and follow the recovery guide.";
+const DEVICE: &str = "342d-e3f0";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Target {
@@ -64,6 +65,23 @@ enum Phase {
     Submitted,  // at least one successful host submission, sequence still open
     Ambiguous,
     Completed, // all host steps including required checks returned successfully
+    Recovered, // a Solid stop released after an observed power removal
+}
+
+impl Phase {
+    fn unresolved(self) -> bool {
+        matches!(self, Self::Submitting | Self::Submitted | Self::Ambiguous)
+    }
+}
+
+/// Written only while the single exact shared Solid report is unresolved.
+/// Other operations never carry it, so they never qualify for recovery.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+enum SolidStage {
+    Open, // still running, or GloSpace ended before it could say more
+    Sending,
+    ConnectionLost,
+    NotConfirmed,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +94,19 @@ struct Record {
     first_command: u8,
     phase: Phase,
     selector_matched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solid: Option<SolidStage>,
+}
+
+impl Record {
+    /// Builds that know only version 1 refuse the others and stay stopped.
+    fn expected_version(&self) -> u8 {
+        if self.solid.is_some() || self.phase == Phase::Recovered {
+            2
+        } else {
+            1
+        }
+    }
 }
 
 fn home() -> Result<PathBuf, GmmkError> {
@@ -90,7 +121,8 @@ fn error(e: impl std::fmt::Display) -> GmmkError {
 }
 
 fn path(home: &Path) -> PathBuf {
-    home.join(".local/state/glospace/342d-e3f0.json")
+    home.join(".local/state/glospace")
+        .join(format!("{DEVICE}.json"))
 }
 
 fn load(file: &Path) -> Result<Option<Record>, GmmkError> {
@@ -126,7 +158,11 @@ fn load_state(file: &Path) -> Result<(Option<Record>, bool), GmmkError> {
     let record: Record = serde_json::from_slice(&fs::read(file).map_err(error)?)
         .map_err(|_| error("Invalid transaction record. Preserve it and stop."))?;
     let switch = matches!(record.target, Target::Switch(..));
-    if record.version != 1
+    if record.version != record.expected_version()
+        || (record.solid.is_some()
+            && !(record.phase.unresolved()
+                && matches!(record.target, Target::Pair(..))
+                && record.first_command == 7))
         || !record.target.valid()
         || !record.target.permits_command(record.first_command)
         || (record.selector_matched
@@ -145,9 +181,72 @@ fn load_state(file: &Path) -> Result<(Option<Record>, bool), GmmkError> {
 fn admit(file: &Path) -> Result<(Option<Record>, bool), GmmkError> {
     let state = load_state(file)?;
     match state.0.map(|r| r.phase) {
-        None | Some(Phase::Prepared | Phase::Completed) => Ok(state),
-        _ => Err(error(STOP)),
+        Some(phase) if phase.unresolved() => Err(error(STOP)),
+        _ => Ok(state),
     }
+}
+
+/// Why access is paused, in words for a person. Based on the record alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub reason: &'static str,
+    /// A reviewed way out exists for this stop. See [`crate::recovery`].
+    pub recoverable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Clear,
+    /// Another GloSpace program is working with the keyboard right now.
+    InUse,
+    Stopped(Stop),
+}
+
+fn stop(record: Record) -> Option<Stop> {
+    if !record.phase.unresolved() {
+        return None;
+    }
+    let reason = match (record.solid, record.phase) {
+        (Some(SolidStage::Open), Phase::Submitting) => {
+            "GloSpace ended while sending a color change."
+        }
+        (Some(SolidStage::Open), _) => {
+            "GloSpace ended while the keyboard was processing a color change."
+        }
+        (Some(SolidStage::Sending), _) => "A color change may not have reached the keyboard.",
+        (Some(SolidStage::ConnectionLost), _) => "The connection was lost during a color change.",
+        (Some(SolidStage::NotConfirmed), _) => {
+            "The keyboard did not confirm the end of a color change."
+        }
+        (None, _) => "An earlier keyboard operation has an unclear result.",
+    };
+    Some(Stop {
+        reason,
+        recoverable: record.solid.is_some(),
+    })
+}
+
+/// Offline. An unresolved record during another client's work is not a stop.
+pub fn standing() -> Result<Standing, GmmkError> {
+    standing_in(&home()?, || ProcessLock::acquire(DOMAIN))
+}
+
+fn standing_in(
+    home: &Path,
+    lock: impl FnOnce() -> Result<ProcessLock, GmmkError>,
+) -> Result<Standing, GmmkError> {
+    let file = path(home);
+    if load(&file)?.and_then(stop).is_none() {
+        return Ok(Standing::Clear);
+    }
+    let _lease = match lock() {
+        Err(GmmkError::DeviceBusy) => return Ok(Standing::InUse),
+        lease => lease?,
+    };
+    // Read again. The owner may have finished before the lease was free.
+    Ok(load(&file)?
+        .and_then(stop)
+        .map_or(Standing::Clear, Standing::Stopped))
 }
 
 /// Offline summary only. Never opens HID or changes a record.
@@ -161,6 +260,12 @@ pub fn transaction_status() -> Result<String, GmmkError> {
         Phase::Completed => {
             "Host sequence completed. Hardware persistence and local save unverified."
         }
+        Phase::Recovered => {
+            "Released after a power removal. The stopped record is kept. Stored settings unverified."
+        }
+        _ if r.solid.is_some() => {
+            "In progress or stopped. Do not retry or remove the record. If no GloSpace program is working, use glospace-cli recover."
+        }
         _ => "In progress or quarantined. Do not retry or remove the record.",
     };
     Ok(format!(
@@ -171,14 +276,65 @@ pub fn transaction_status() -> Result<String, GmmkError> {
 
 fn store(file: &Path, record: Record) -> io::Result<()> {
     let dir = file.parent().unwrap();
+    synced(dir, &serde_json::to_vec(&record)?)?
+        .persist(file)
+        .map_err(|e| e.error)?;
+    sync_directory(dir)
+}
+
+/// A complete private file that is on disk before it gets a name.
+fn synced(dir: &Path, content: &[u8]) -> io::Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&serde_json::to_vec(&record)?)?;
+    tmp.write_all(content)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(file).map_err(|e| e.error)?;
+    Ok(tmp)
+}
+
+fn sync_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::disk_fault(dir)?;
     File::open(dir)?.sync_all()
 }
 
-// Diagnostic correlation only. Admission never depends on hash equality.
+// Ordinary admission never depends on hash equality.
+/// The keyboard and connection of one record. Equality is needed for a
+/// recovery, but never enough: only fingerprints are stored.
+#[derive(Clone, Debug)]
+pub(crate) struct Recorded {
+    device: u64,
+    connection: u64,
+    boot: String,
+}
+
+impl Recorded {
+    /// The serial number if the keyboard reports one, otherwise the USB port.
+    pub fn same_device(&self, identity: &str) -> bool {
+        tag(identity) == self.device
+    }
+
+    pub fn same_connection(&self, generation: &Path) -> bool {
+        connection_tag(&self.boot, generation) == self.connection
+    }
+
+    #[cfg(test)]
+    pub fn fixture(identity: &str, generation: &Path) -> Self {
+        let boot = "boot".to_owned();
+        Self {
+            device: tag(identity),
+            connection: connection_tag(&boot, generation),
+            boot,
+        }
+    }
+}
+
+fn boot_id() -> Result<String, GmmkError> {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(error)
+}
+
+fn connection_tag(boot: &str, generation: &Path) -> u64 {
+    tag(&format!("{boot}{}", generation.display()))
+}
+
 fn tag(value: &str) -> u64 {
     value.bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
@@ -199,6 +355,7 @@ pub(crate) struct Journal {
     solid: Cell<Option<crate::solid::SolidQualification>>,
     /// Host completion alone must not finish this transaction.
     unsettled: Cell<bool>,
+    connection_lost: Cell<bool>,
     _domain: ProcessLock,
     state_lock: Option<File>,
 }
@@ -210,7 +367,7 @@ impl Journal {
         } else {
             ProcessLock::acquire(DOMAIN)?
         };
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(error)?;
+        let boot = boot_id()?;
         Self::new(
             &home()?,
             identity,
@@ -238,25 +395,138 @@ impl Journal {
                 .create(dir)
                 .map_err(error)?;
         }
-        let state_lock = match File::open(dir) {
-            Ok(f) => {
-                if !fs::symlink_metadata(dir).map_err(error)?.is_dir() {
-                    return Err(error("Unsafe keyboard state directory"));
-                }
-                f.try_lock().map_err(|e| match e {
-                    fs::TryLockError::WouldBlock => GmmkError::DeviceBusy,
-                    fs::TryLockError::Error(e) => error(e),
-                })?;
-                Some(f)
-            }
+        let state_lock = match fs::symlink_metadata(dir) {
             Err(e) if !writable && e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(error(e)),
+            _ => Some(Self::lease_directory(dir)?),
         };
         let (durable, established) = admit(&file)?;
-        Ok(Self {
+        Ok(Self::held(
             file,
-            device: tag(identity),
-            connection: tag(connection),
+            (tag(identity), tag(connection)),
+            writable,
+            (durable, established),
+            lock,
+            state_lock,
+        ))
+    }
+
+    /// Lease a stop left by the exact shared Solid. It admits queries only.
+    pub fn open_stopped() -> Result<Self, GmmkError> {
+        let lock = ProcessLock::acquire_manual_transaction(DOMAIN)?;
+        Self::stopped(&home()?, lock)
+    }
+
+    fn stopped(home: &Path, lock: ProcessLock) -> Result<Self, GmmkError> {
+        let file = path(home);
+        let state = Self::lease_directory(file.parent().unwrap())?;
+        let (record, established) = load_state(&file)?;
+        let record = record.ok_or_else(|| error("Nothing to recover."))?;
+        match stop(record) {
+            None => return Err(error("Nothing to recover.")),
+            Some(stop) if !stop.recoverable => {
+                return Err(error(
+                    "No reviewed recovery exists for this operation. Keep the record and stop.",
+                ))
+            }
+            _ => (),
+        }
+        Ok(Self::held(
+            file,
+            (record.device, record.connection),
+            false,
+            (Some(record), established),
+            lock,
+            Some(state),
+        ))
+    }
+
+    pub fn recorded(&self) -> Result<Recorded, GmmkError> {
+        Ok(Recorded {
+            device: self.device,
+            connection: self.connection,
+            boot: boot_id()?,
+        })
+    }
+
+    fn lease_directory(dir: &Path) -> Result<File, GmmkError> {
+        let f = File::open(dir).map_err(error)?;
+        if !fs::symlink_metadata(dir).map_err(error)?.is_dir() {
+            return Err(error("Unsafe keyboard state directory"));
+        }
+        f.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => GmmkError::DeviceBusy,
+            fs::TryLockError::Error(e) => error(e),
+        })?;
+        Ok(f)
+    }
+
+    /// Keep the stopped record under a new name, then release the stop. Only
+    /// [`crate::recovery`] can supply the evidence. Every error text says what
+    /// the record on disk now means.
+    pub fn release(&self, evidence: crate::recovery::Evidence) -> Result<(), String> {
+        let paused = |e: &dyn std::fmt::Display| {
+            format!("The recovery was not saved ({e}). Access stays paused.")
+        };
+        self.healthy().map_err(|e| paused(&e))?;
+        let record = self
+            .durable
+            .get()
+            .filter(|r| stop(*r).is_some_and(|s| s.recoverable))
+            .filter(|_| !self.writable && self.target.get().is_none())
+            .ok_or("Nothing to recover.")?;
+        self.keep(record, evidence).map_err(|e| {
+            self.poison();
+            paused(&e)
+        })?;
+        self.transition(record, Phase::Recovered).map_err(|e| {
+            match load(&self.file).map(|r| r.and_then(stop)) {
+                Ok(Some(_)) => paused(&e),
+                // The checks had passed and the stopped record is kept.
+                _ => format!(
+                    "The recovery finished, but the disk did not confirm it ({e}). Access may be available now and paused again after a restart. Check the disk before any change."
+                ),
+            }
+        })
+    }
+
+    /// Under a number that was never used. The file is complete and on disk
+    /// before it gets that name.
+    fn keep(&self, record: Record, evidence: crate::recovery::Evidence) -> Result<(), GmmkError> {
+        let original = fs::read_to_string(&self.file).map_err(error)?;
+        if serde_json::from_str::<Record>(&original).ok() != Some(record) {
+            return Err(error("Keyboard transaction record changed"));
+        }
+        let kept = serde_json::to_vec_pretty(&serde_json::json!({
+            "record": record,
+            "original_text": original,
+            "recovery": evidence.0,
+        }))
+        .map_err(error)?;
+        let dir = self.file.parent().unwrap();
+        let mut archive = synced(dir, &kept).map_err(error)?;
+        for n in 1..=999 {
+            let name = dir.join(format!("{DEVICE}.stopped-{n}.json"));
+            match archive.persist_noclobber(name) {
+                Ok(_) => return sync_directory(dir).map_err(error),
+                Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => archive = e.file,
+                Err(e) => return Err(error(e.error)),
+            }
+        }
+        Err(error("Too many kept records"))
+    }
+
+    fn held(
+        file: PathBuf,
+        (device, connection): (u64, u64),
+        writable: bool,
+        (durable, established): (Option<Record>, bool),
+        lock: ProcessLock,
+        state_lock: Option<File>,
+    ) -> Self {
+        Self {
+            file,
+            device,
+            connection,
             writable,
             target: Cell::new(None),
             record: Cell::new(None),
@@ -264,11 +534,27 @@ impl Journal {
             last_selector: Cell::new(None),
             solid: Cell::new(None),
             unsettled: Cell::new(false),
+            connection_lost: Cell::new(false),
             _domain: lock,
             state_lock,
             durable: Cell::new(durable),
             marker_required: Cell::new(established),
-        })
+        }
+    }
+
+    /// A possibly sent change without a confirmed end is on record.
+    pub fn unresolved(&self) -> bool {
+        self.durable.get().is_some_and(|r| r.phase.unresolved())
+    }
+
+    /// One fixed payload, and host success alone cannot finish it.
+    pub fn exact_solid(&self) -> bool {
+        self.solid.get().is_some() && self.unsettled.get()
+    }
+
+    /// Only for the wording of a stop. It never changes what is admitted.
+    pub fn note_connection_lost(&self) {
+        self.connection_lost.set(true);
     }
 
     pub fn healthy(&self) -> Result<(), GmmkError> {
@@ -306,10 +592,34 @@ impl Journal {
 
     fn transition(&self, mut record: Record, phase: Phase) -> Result<(), GmmkError> {
         self.check_state().inspect_err(|_| self.poison())?;
+        let sending = record.phase == Phase::Submitting;
         record.phase = phase;
-        store(&self.file, record)
-            .inspect_err(|_| self.poison())
-            .map_err(error)?;
+        record.solid = match phase {
+            _ if self.solid.get().is_none() => None,
+            Phase::Submitting | Phase::Submitted => Some(SolidStage::Open),
+            Phase::Ambiguous if self.connection_lost.get() => Some(SolidStage::ConnectionLost),
+            Phase::Ambiguous if sending => Some(SolidStage::Sending),
+            Phase::Ambiguous => Some(SolidStage::NotConfirmed),
+            _ => None,
+        };
+        record.version = record.expected_version();
+        if let Err(e) = store(&self.file, record) {
+            self.poison();
+            // The new record may already be visible without being safely on
+            // disk. Show the last confirmed one again, so that no client acts
+            // on an unconfirmed release. If this fails too, nothing better is
+            // known and the caller reports the error.
+            if let Some(confirmed) = self.durable.get() {
+                if load(&self.file).ok().flatten() != Some(confirmed) {
+                    if let Err(again) = store(&self.file, confirmed) {
+                        return Err(error(format!(
+                            "{e}, then {again}. A power failure can still change the record"
+                        )));
+                    }
+                }
+            }
+            return Err(error(e));
+        }
         self.durable.set(Some(record));
         self.record.set(Some(record));
         Ok(())
@@ -404,6 +714,7 @@ impl Journal {
                 first_command: payload[0],
                 phase: Phase::Prepared,
                 selector_matched: false,
+                solid: None,
             };
             self.transition(r, Phase::Prepared)?;
             // A missing file used to look like a first run. Install the
@@ -519,6 +830,7 @@ mod tests {
 
     #[test]
     fn client_process() {
+        let _alone = no_spawning();
         let Some(root) = std::env::var_os("GLOSPACE_OFFLINE_CRASH_ROOT") else {
             return;
         };
@@ -549,6 +861,7 @@ mod tests {
                         first_command: 7,
                         phase: Phase::Prepared,
                         selector_matched: false,
+                        solid: None,
                     },
                     Phase::Prepared,
                 )
@@ -585,7 +898,10 @@ mod tests {
         std::process::exit(42)
     }
 
+    use crate::coordination::spawning::{no_spawning, spawning};
+
     fn child(root: &Path, stage: &str) -> i32 {
+        let _alone = spawning();
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "transaction::tests::client_process"])
             .env("GLOSPACE_OFFLINE_CRASH_ROOT", root)
@@ -653,6 +969,7 @@ mod tests {
 
     #[test]
     fn partial_batches_stop_and_unwind_cannot_reuse_the_handle() {
+        let _alone = no_spawning();
         for panic in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let j = client(tmp.path(), true).unwrap();
@@ -685,6 +1002,7 @@ mod tests {
 
     #[test]
     fn maintenance_wrong_target_and_unknown_commands_never_begin_selective_io() {
+        let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
         let observer = client(tmp.path(), false).unwrap();
         assert!(observer.run::<()>(Target::Reset, || panic!()).is_err());
@@ -713,6 +1031,7 @@ mod tests {
 
     #[test]
     fn inferred_or_mismatched_selector_cannot_complete_switch() {
+        let _alone = no_spawning();
         for observed in [None, Some(0), Some(1)] {
             let tmp = tempfile::tempdir().unwrap();
             let j = client(tmp.path(), true).unwrap();
@@ -733,6 +1052,7 @@ mod tests {
 
     #[test]
     fn replaced_state_never_receives_a_followup_or_completion() {
+        let _alone = no_spawning();
         for replace_dir in [false, true] {
             for more_pages in [false, true] {
                 let tmp = tempfile::tempdir().unwrap();
@@ -768,6 +1088,7 @@ mod tests {
 
     #[test]
     fn missing_established_record_blocks_existing_and_new_clients() {
+        let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
         let j = client(tmp.path(), true).unwrap();
         let result = j.run(Target::Pair(0, 0), || {
@@ -784,6 +1105,7 @@ mod tests {
 
     #[test]
     fn unavailable_state_after_transfer_preserves_last_unresolved_boundary() {
+        let _alone = no_spawning();
         for phase in [Phase::Submitting, Phase::Submitted] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
@@ -816,6 +1138,7 @@ mod tests {
 
     #[test]
     fn missing_durability_malformed_and_future_records_fail_closed() {
+        let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
         let j = client(tmp.path(), true).unwrap();
         let dir = j.file.parent().unwrap();
@@ -835,6 +1158,7 @@ mod tests {
             first_command: 2,
             phase: Phase::Prepared,
             selector_matched: false,
+            solid: None,
         };
         store(&j.file, r).unwrap();
         assert!(admit(&j.file).is_err());
@@ -867,6 +1191,7 @@ mod tests {
 
     #[test]
     fn host_success_alone_never_completes_a_save_that_must_settle() {
+        let _alone = no_spawning();
         use crate::{solid::*, supervised::PassiveReport::*};
         let ms = std::time::Duration::from_millis;
         for (reports, settles) in [
@@ -887,12 +1212,12 @@ mod tests {
                 j.require_settling();
                 let t = std::time::Instant::now();
                 let mut window = SaveWindow::open(t, SaveWindow::QUIET);
-                assert_eq!(window.advance(t + ms(1000), None), SaveDecision::Submit);
+                assert_eq!(window.advance(t + ms(3000), None), SaveDecision::Submit);
                 j.before_send(solid().payload()).unwrap();
                 j.after_send().unwrap();
-                window.submitted(t + ms(2000), t + ms(2000));
+                window.submitted(t + ms(4000), t + ms(4000));
                 for r in reports {
-                    let _ = window.advance(t + ms(2100), Some(r));
+                    let _ = window.advance(t + ms(4100), Some(r));
                 }
                 // The caller swallows every other outcome and reports success.
                 if let SaveDecision::Settled(done) = window.advance(t + ms(40_000), None) {
@@ -936,6 +1261,8 @@ mod tests {
         }
         fn send(&self) -> Result<(std::time::Instant, std::time::Instant), String> {
             let text = |e: GmmkError| e.to_string();
+            // What the transport asks the release policy about at this moment.
+            assert!(self.journal.exact_solid());
             self.journal.before_send(solid().payload()).map_err(text)?;
             if self.lost {
                 self.journal.poison();
@@ -999,6 +1326,7 @@ mod tests {
 
     #[test]
     fn settled_solid_completes_only_after_one_ordered_pair_and_the_observer() {
+        let _alone = no_spawning();
         use PassiveReport::*;
         let end = (4300, Some(StatusEnd));
         for (after, completes) in [
@@ -1038,6 +1366,7 @@ mod tests {
 
     #[test]
     fn settled_solid_stops_before_or_after_submission_without_a_second_report() {
+        let _alone = no_spawning();
         use PassiveReport::*;
         let end = [(4300, Some(StatusEnd))];
         // Nothing sent: wrong pair, activity while listening, observer refusal.
@@ -1136,12 +1465,349 @@ mod tests {
         }
     }
 
+    fn recovering(home: &Path) -> Result<Journal, GmmkError> {
+        Journal::stopped(home, ProcessLock::acquire_file(&home.join("lease"))?)
+    }
+
+    fn standing_at(home: &Path) -> Result<Standing, GmmkError> {
+        standing_in(home, || ProcessLock::acquire_file(&home.join("lease")))
+    }
+
+    /// One exact Solid that stops in the given way.
+    fn stopped_solid(home: &Path, how: &str) {
+        let j = client(home, true).unwrap();
+        let end = [(4300, Some(PassiveReport::StatusEnd))];
+        let result = solid_script(&j, (0, how == "sending"), &[], &end, &mut |s| {
+            if matches!(s, SolidStep::Submitted { .. }) {
+                // The record is unresolved, but its owner is still working.
+                assert_eq!(standing_at(home).unwrap(), Standing::InUse);
+                if how == "lost" {
+                    j.note_connection_lost();
+                }
+                // What a killed process would leave behind.
+                fs::copy(&j.file, home.join("copy")).unwrap();
+                return Err("Stopped".into());
+            }
+            Ok(())
+        });
+        assert!(result.is_err() && j.unresolved());
+        if how == "killed" {
+            fs::copy(home.join("copy"), &j.file).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_solid_stop_is_explained_and_released_only_with_evidence() {
+        let _alone = no_spawning();
+        for (how, stage, words) in [
+            ("sending", SolidStage::Sending, "may not have reached"),
+            ("lost", SolidStage::ConnectionLost, "connection was lost"),
+            ("unconfirmed", SolidStage::NotConfirmed, "did not confirm"),
+            ("killed", SolidStage::Open, "was processing"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            assert_eq!(standing_at(home).unwrap(), Standing::Clear);
+            stopped_solid(home, how);
+            let before = fs::read(path(home)).unwrap();
+            let record = load(&path(home)).unwrap().unwrap();
+            assert_eq!((record.version, record.solid), (2, Some(stage)));
+            let Standing::Stopped(stop) = standing_at(home).unwrap() else {
+                panic!("{how}")
+            };
+            assert!(stop.recoverable && stop.reason.contains(words), "{stop:?}");
+            // Every ordinary client stays out. Looking at it changes nothing.
+            assert!(client(home, false).is_err() && client(home, true).is_err());
+            let lease = recovering(home).unwrap();
+            assert!(matches!(recovering(home), Err(GmmkError::DeviceBusy)));
+            assert!(lease.run(Target::Pair(0, 0), || send(&lease, 7)).is_err());
+            drop(lease);
+            assert_eq!(fs::read(path(home)).unwrap(), before);
+            assert!(client(home, true).is_err());
+
+            let lease = recovering(home).unwrap();
+            lease.release(crate::recovery::Evidence::fixture()).unwrap();
+            assert!(lease.release(crate::recovery::Evidence::fixture()).is_err());
+            drop(lease);
+            let kept = path(home).with_file_name("342d-e3f0.stopped-1.json");
+            let kept: serde_json::Value = serde_json::from_slice(&fs::read(kept).unwrap()).unwrap();
+            let original: serde_json::Value = serde_json::from_slice(&before).unwrap();
+            assert_eq!(kept["record"], original);
+            assert_eq!(kept["recovery"]["fixture"], true);
+            assert_eq!(standing_at(home).unwrap(), Standing::Clear);
+            assert!(client(home, false).is_ok());
+            assert!(recovering(home).is_err());
+
+            // A second stop never replaces the first kept record.
+            stopped_solid(home, "sending");
+            let lease = recovering(home).unwrap();
+            lease.release(crate::recovery::Evidence::fixture()).unwrap();
+            drop(lease);
+            for n in [1, 2] {
+                assert!(path(home)
+                    .with_file_name(format!("342d-e3f0.stopped-{n}.json"))
+                    .is_file());
+            }
+            // The next settled save returns to a record every build can read.
+            let j = client(home, true).unwrap();
+            solid_session(&j, &[(4300, Some(PassiveReport::StatusEnd))], |_| Ok(())).unwrap();
+            assert!(!j.unresolved());
+            assert_eq!(load(&j.file).unwrap().unwrap().version, 1);
+            assert!(!fs::read_to_string(&j.file).unwrap().contains("solid"));
+        }
+    }
+
+    #[test]
+    fn other_operations_and_altered_records_have_no_recovery() {
+        let _alone = no_spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        assert!(recovering(home).is_err());
+        let j = client(home, true).unwrap();
+        assert!(j
+            .run(Target::Pair(0, 0), || {
+                send(&j, 7)?;
+                send(&j, 8)?;
+                Err::<(), _>("Stopped".into())
+            })
+            .is_err());
+        drop(j);
+        let Standing::Stopped(stop) = standing_at(home).unwrap() else {
+            panic!()
+        };
+        assert!(!stop.recoverable);
+        assert!(recovering(home).is_err() && client(home, true).is_err());
+
+        // The mark is refused on anything but one Solid still unresolved.
+        let file = path(home);
+        let good = Record {
+            solid: Some(SolidStage::Open),
+            version: 2,
+            ..load(&file).unwrap().unwrap()
+        };
+        store(&file, good).unwrap();
+        assert!(recovering(home).is_ok());
+        for bad in [
+            Record { version: 1, ..good },
+            Record {
+                first_command: 8,
+                ..good
+            },
+            Record {
+                target: Target::Reset,
+                first_command: 2,
+                ..good
+            },
+            Record {
+                phase: Phase::Completed,
+                ..good
+            },
+            Record {
+                phase: Phase::Recovered,
+                version: 1,
+                solid: None,
+                ..good
+            },
+        ] {
+            store(&file, bad).unwrap();
+            assert!(recovering(home).is_err() && client(home, false).is_err());
+            assert!(standing_at(home).is_err());
+        }
+    }
+
+    #[test]
+    fn a_failed_release_keeps_the_stop() {
+        let _alone = no_spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        stopped_solid(home, "unconfirmed");
+        let lease = recovering(home).unwrap();
+        // The record changed while the person was reconnecting the keyboard.
+        let record = load(&lease.file).unwrap().unwrap();
+        store(
+            &lease.file,
+            Record {
+                connection: record.connection ^ 1,
+                ..record
+            },
+        )
+        .unwrap();
+        assert!(lease.release(crate::recovery::Evidence::fixture()).is_err());
+        drop(lease);
+        assert!(client(home, true).is_err());
+        assert!(matches!(standing_at(home), Ok(Standing::Stopped(_))));
+    }
+
+    thread_local! {
+        /// What happens at the next folder syncs.
+        static FAULTS: std::cell::RefCell<Vec<Fault>> = const { std::cell::RefCell::new(vec![]) };
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Fault {
+        No,
+        Error,
+        /// The error also stops every later change in that folder.
+        ReadOnly,
+    }
+
+    fn read_only(dir: &Path, on: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if on { 0o500 } else { 0o700 };
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    pub(super) fn disk_fault(dir: &Path) -> io::Result<()> {
+        let fault = FAULTS.with_borrow_mut(|f| (!f.is_empty()).then(|| f.remove(0)));
+        match fault {
+            None | Some(Fault::No) => return Ok(()),
+            Some(Fault::Error) => (),
+            Some(Fault::ReadOnly) => read_only(dir, true),
+        }
+        Err(io::Error::other("Fixture disk error"))
+    }
+
+    fn kept_records(home: &Path) -> usize {
+        fs::read_dir(path(home).parent().unwrap())
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().contains(".stopped-")
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_disk_error_while_releasing_is_reported_as_what_the_disk_shows() {
+        let _alone = no_spawning();
+        // Folder syncs in order: archive, release, putting the stop back.
+        use Fault::*;
+        for (faults, unsure) in [
+            (vec![Error], false),
+            (vec![No, Error], false),
+            (vec![No, Error, Error], true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            stopped_solid(home, "unconfirmed");
+            let before = fs::read(path(home)).unwrap();
+            let lease = recovering(home).unwrap();
+            FAULTS.set(faults.clone());
+            let e = lease
+                .release(crate::recovery::Evidence::fixture())
+                .unwrap_err();
+            assert!(FAULTS.take().is_empty(), "{faults:?}");
+            assert!(e.contains("Access stays paused."), "{e}");
+            assert_eq!(e.contains("power failure"), unsure, "{e}");
+            // This handle cannot try again, and no client gets in.
+            assert!(lease.release(crate::recovery::Evidence::fixture()).is_err());
+            drop(lease);
+            assert_eq!(fs::read(path(home)).unwrap(), before);
+            assert!(matches!(standing_at(home), Ok(Standing::Stopped(_))));
+            assert!(client(home, true).is_err() && client(home, false).is_err());
+            assert_eq!(kept_records(home), 1);
+            // A new recovery works and keeps both records.
+            let lease = recovering(home).unwrap();
+            lease.release(crate::recovery::Evidence::fixture()).unwrap();
+            drop(lease);
+            assert_eq!(kept_records(home), 2);
+            assert_eq!(standing_at(home).unwrap(), Standing::Clear);
+        }
+    }
+
+    #[test]
+    fn a_release_that_cannot_be_withdrawn_is_not_called_paused() {
+        let _alone = no_spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        stopped_solid(home, "unconfirmed");
+        let lease = recovering(home).unwrap();
+        FAULTS.set(vec![Fault::No, Fault::ReadOnly]);
+        let e = lease
+            .release(crate::recovery::Evidence::fixture())
+            .unwrap_err();
+        read_only(path(home).parent().unwrap(), false);
+        assert!(e.contains("may be available now") && !e.contains("stays paused"));
+        drop(lease);
+        assert_eq!(standing_at(home).unwrap(), Standing::Clear);
+        assert_eq!(kept_records(home), 1);
+    }
+
+    #[test]
+    fn an_interrupted_release_leaves_the_stop() {
+        let _alone = no_spawning();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        stopped_solid(home, "killed");
+        let before = fs::read_to_string(path(home)).unwrap();
+        // What an ended process can leave: an unnamed part of the archive, or
+        // the complete archive without the release.
+        let lease = recovering(home).unwrap();
+        fs::write(path(home).with_file_name(".tmpPart"), "{").unwrap();
+        lease
+            .keep(
+                lease.durable.get().unwrap(),
+                crate::recovery::Evidence::fixture(),
+            )
+            .unwrap();
+        drop(lease);
+        assert!(matches!(standing_at(home), Ok(Standing::Stopped(_))));
+        assert!(client(home, true).is_err());
+        let kept = path(home).with_file_name("342d-e3f0.stopped-1.json");
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(kept).unwrap()).unwrap();
+        assert_eq!(kept["original_text"], before);
+        recovering(home)
+            .unwrap()
+            .release(crate::recovery::Evidence::fixture())
+            .unwrap();
+        assert_eq!(kept_records(home), 2);
+    }
+
+    #[test]
+    fn an_unconfirmed_completion_or_start_returns_to_the_confirmed_record() {
+        let _alone = no_spawning();
+        // Syncs of a first Solid: Prepared, Submitting, Submitted, Completed.
+        // The lost start sent nothing, so it leaves no stop.
+        for (faults, stopped) in [
+            (vec![Fault::No, Fault::Error], false),
+            (vec![Fault::No, Fault::No, Fault::No, Fault::Error], true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let j = client(home, true).unwrap();
+            FAULTS.set(faults);
+            assert!(
+                solid_session(&j, &[(4300, Some(PassiveReport::StatusEnd))], |_| Ok(())).is_err()
+            );
+            assert!(FAULTS.take().is_empty());
+            assert_eq!(j.unresolved(), stopped);
+            drop(j);
+            let standing = standing_at(home).unwrap();
+            assert_eq!(matches!(standing, Standing::Stopped(_)), stopped);
+            assert_eq!(client(home, true).is_err(), stopped);
+        }
+    }
+
+    #[test]
+    fn a_record_is_bound_to_its_keyboard_and_connection() {
+        let r = Recorded::fixture("a", Path::new("x"));
+        assert!(r.same_device("a") && !r.same_device("b"));
+        assert!(r.same_connection(Path::new("x")) && !r.same_connection(Path::new("y")));
+        // The same connection name after a restart is another connection.
+        let later = Recorded {
+            boot: "later".into(),
+            ..r
+        };
+        assert!(!later.same_connection(Path::new("x")));
+    }
+
     fn solid() -> crate::solid::SharedSolid {
         crate::solid::SharedSolid::new([1, 2, 3], 40).unwrap()
     }
 
     #[test]
     fn exact_solid_requires_a_current_selector_and_cannot_substitute_any_byte() {
+        let _alone = no_spawning();
         for wrong in 0..5 {
             let tmp = tempfile::tempdir().unwrap();
             let j = client(tmp.path(), true).unwrap();
@@ -1182,6 +1848,7 @@ mod tests {
 
     #[test]
     fn one_report_ceiling_survives_accidentally_swallowed_errors() {
+        let _alone = no_spawning();
         for follow in [None, Some(0), Some(7), Some(8), Some(0x51)] {
             let tmp = tempfile::tempdir().unwrap();
             let j = client(tmp.path(), true).unwrap();
@@ -1189,6 +1856,8 @@ mod tests {
                 observed(&j, 0, 1);
                 j.restrict_solid(solid().qualification(crate::VersionEvidence::Unobserved))
                     .unwrap();
+                // One payload, but host success could still finish it.
+                assert!(!j.exact_solid());
                 j.before_send(solid().payload()).unwrap();
                 j.after_send().unwrap();
                 if let Some(cmd) = follow {
@@ -1219,6 +1888,7 @@ mod tests {
 
     #[test]
     fn loss_of_witness_during_submission_stops_checks_and_completion() {
+        let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
         let j = client(tmp.path(), true).unwrap();
         assert!(j
@@ -1236,6 +1906,7 @@ mod tests {
 
     #[test]
     fn inability_to_advance_prepared_never_allows_an_unjournaled_followup() {
+        let _alone = no_spawning();
         let tmp = tempfile::tempdir().unwrap();
         let j = client(tmp.path(), true).unwrap();
         assert!(j
@@ -1250,6 +1921,7 @@ mod tests {
                         first_command: 7,
                         phase: Phase::Prepared,
                         selector_matched: false,
+                        solid: None,
                     },
                     Phase::Prepared,
                 )

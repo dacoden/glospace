@@ -21,38 +21,23 @@ impl SharedSolid {
         &self.0
     }
 
-    /// The release evidence ledger has no qualified entry. The endpoint check
-    /// already limits the board: the vendor assigns this product ID to the
-    /// wired ISO 75% model alone, and the report contains no key index.
+    /// The endpoint check already limits the board: the vendor assigns this
+    /// product ID to the wired ISO 75% model alone, and the report contains no
+    /// key index.
     pub fn qualification(self, observed: VersionEvidence) -> SolidQualification {
         SolidQualification {
             operation: self,
             observed,
-            missing: match observed {
-                VersionEvidence::SupportPackageMatch => &[Gap::Retirement, Gap::StorageRecovery],
-                _ => &[Gap::Revision, Gap::Retirement, Gap::StorageRecovery],
-            },
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gap {
-    /// This connection has not reported the reviewed firmware labels.
-    Revision,
-    /// No [`SaveWindow`] has been observed on a keyboard for this report.
-    Retirement,
-    /// No reviewed way out of a stop, or accepted statement of the stock risk.
-    StorageRecovery,
-}
-
-/// Diagnostic only. No constructor from saved configuration or user flags.
-/// The distribution policy and the user's decision remain separate checks.
+/// No constructor from saved configuration or user flags. The distribution
+/// policy and the user's decision remain separate checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolidQualification {
     operation: SharedSolid,
     observed: VersionEvidence,
-    missing: &'static [Gap],
 }
 
 impl SolidQualification {
@@ -64,12 +49,10 @@ impl SolidQualification {
         self.observed
     }
 
-    pub fn missing(&self) -> &[Gap] {
-        self.missing
-    }
-
+    /// Only the labels seen in the supervised session. Labels cannot identify
+    /// a board or prove the installed bytes.
     pub fn eligible(&self) -> bool {
-        self.missing.is_empty()
+        self.observed == VersionEvidence::SupportPackageMatch
     }
 }
 
@@ -101,7 +84,7 @@ mod tests {
     }
 
     #[test]
-    fn no_revision_authorizes_a_writer() {
+    fn only_the_reviewed_labels_are_eligible() {
         use VersionEvidence::*;
         let solid = SharedSolid::new([1, 2, 3], 40).unwrap();
         for observation in [
@@ -117,14 +100,7 @@ mod tests {
             }),
         ] {
             let q = solid.qualification(observation);
-            assert!(!q.eligible());
-            assert_eq!(
-                q.missing().contains(&Gap::Revision),
-                observation != SupportPackageMatch
-            );
-            for g in [Gap::Retirement, Gap::StorageRecovery] {
-                assert!(q.missing().contains(&g));
-            }
+            assert_eq!(q.eligible(), observation == SupportPackageMatch);
         }
     }
 }
@@ -170,19 +146,23 @@ pub struct SaveWindow {
 }
 
 impl SaveWindow {
-    /// Shortest accepted quiet interval on each side. An assumption under
-    /// evaluation, not a documented property of the keyboard.
+    /// Quiet that should cover the last steps of a save. An assumption, not a
+    /// documented property of the keyboard. The intervals below add margin.
     pub const QUIET: Duration = Duration::from_secs(1);
+    /// Longer than the one observed save, whose end took 1.6 seconds. So an
+    /// earlier change still being saved shows its end marker before sending.
+    pub const BEFORE: Duration = Duration::from_secs(3);
+    /// As in the supervised session.
+    pub const AFTER: Duration = Duration::from_secs(10);
     pub const START_LIMIT: Duration = Duration::from_secs(2);
     pub const END_LIMIT: Duration = Duration::from_secs(30);
 
-    /// A longer interval can watch for activity after the shortest one.
+    /// `quiet` can only lengthen the two intervals.
     pub fn open(now: Instant, quiet: Duration) -> Self {
-        let quiet = quiet.max(Self::QUIET);
         Self {
             phase: Phase::Baseline,
-            deadline: now + quiet,
-            quiet,
+            deadline: now + quiet.max(Self::BEFORE),
+            quiet: quiet.max(Self::AFTER),
             began: now,
         }
     }

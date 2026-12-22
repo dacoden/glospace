@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct Simulation {
-    profiles: BTreeMap<(String, u8), Profile>,
+    pub(super) profiles: BTreeMap<(String, u8), Profile>,
 }
 #[derive(Clone, Default)]
-struct Profile {
+pub(super) struct Profile {
     rate: Option<u32>,
     // Commands are snapshots of requested settings, never physical readback.
     base: Option<Op>,

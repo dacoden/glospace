@@ -18,7 +18,7 @@ One previous supervised base change made the strips steady while steady and puls
 | Observable endpoint | [Transport](../crates/glospace-protocol/src/transport.rs) requires interface 2, usage `ffff:0002`, unambiguous selection, a live connection and admission to the transaction domain. | A port can be reused. Editor ISO geometry is a default for the tested board. |
 | [Version sequence](../crates/glospace-protocol/src/firmware.rs) | One handle, three complete ID-zero replies with matching command echoes, in KB/RF/LED order. Earlier `0103/0100/0100` predates recovery. Later `0103/0200/0101` agrees with a support package and was read again on 2026-12-22. | Historical labels cannot attest to today's device, installed bytes, response freshness or board revision. |
 | Unobserved, incomplete, contradictory or other | No match. A failed refresh or conflict invalidates that session. A new handle starts empty. A zero version word can reflect an echoed request or a bridge failure. Zero and compact replies may remain displayable but cannot qualify a session. | Saved version strings cannot supply evidence for a new connection. |
-| Variant and operation eligibility | The vendor's application lists `342d:e3f0` for the wired ISO 75% PRO HE alone. ANSI, other sizes and wireless models have other IDs. Solid has no key index, so this is narrow enough for Solid. | **Still no qualified combination.** A matching tuple has retirement and recovery gaps. A silent board revision cannot be excluded. Operations that address keys need more. |
+| Variant and operation eligibility | The vendor's application lists `342d:e3f0` for the wired ISO 75% PRO HE alone. ANSI, other sizes and wireless models have other IDs. Solid has no key index, so this is narrow enough for Solid. | Only `0103/0200/0101` is eligible, read again on every connection. A silent board revision cannot be excluded. Operations that address keys need more. |
 | Distribution and consent | The [fixed policy](../crates/glospace-protocol/src/distribution.rs) refuses mutations. | Neither an offline assessment nor a person's confirmation changes policy. |
 
 ## Interruption and readiness
@@ -29,9 +29,46 @@ Host completion, visible change, safe reuse and persistence are four different f
 
 What a wrong guess can cost is limited in the reference implementation. Its storage steps cannot be interrupted by a request, and the reviewed queries do not touch what the save reads. A query sent too early can get a stale reply. A second lighting edit can show but not be stored. This supports a proportionate rule instead of proof of an idle controller.
 
-[SaveWindow](../crates/glospace-protocol/src/solid.rs) implements it: exclusive use, one quiet second, one report, exactly one start then one end, one more quiet second. Any other vendor event, a missing or late marker or a read error stops. The limits only end waiting. They are not storage times. A separate reader stamps each marker on arrival, also while the report is being sent. One second is the shortest accepted interval and still an assumption. A caller can ask for a longer one. **One supervised base save on the tested keyboard followed this rule on 2026-12-22:** one start, one end about 1.6 seconds later, then ten quiet seconds. One sample proves neither idle firmware nor stored data. A useful contribution is an existing redacted timing record of these markers around an ordinary color change.
+[SaveWindow](../crates/glospace-protocol/src/solid.rs) implements it: exclusive use, one quiet second, one report, exactly one start then one end, one more quiet second. Clients use longer intervals: three seconds before, because an earlier save could still be ending, and ten after. Any other vendor event, a missing or late marker or a read error stops. The limits only end waiting. They are not storage times. A separate reader stamps each marker on arrival, also while the report is being sent. One second is the shortest accepted interval and still an assumption. A caller can ask for a longer one. **One supervised base save on the tested keyboard followed this rule on 2026-12-22:** one start, one end about 1.6 seconds later, then ten quiet seconds. One sample proves neither idle firmware nor stored data. A useful contribution is an existing redacted timing record of these markers around an ordinary color change.
 
-A host journal can block other cooperating clients after interrupted submission. For existing development operations its Completed state records host completion alone. The candidate path is stricter. The journal refuses Completed until the save window has settled, even if the caller reports success. No released program calls that path and the public policy refuses it. Missing evidence must stop follow-ups, including queries and restoration. See [recovery guidance](ALPHA.md). Do not clear records or retry to discover what happened.
+A host journal can block other cooperating clients after interrupted submission. For existing development operations its Completed state records host completion alone. The candidate path is stricter. The journal refuses Completed until the save window has settled, even if the caller reports success. Every client now sends the shared Solid through that path alone. The public policy still refuses it. Missing evidence must stop follow-ups, including queries and restoration. See [the way out of a stop](#the-way-out-of-a-stop). Do not clear records or retry to discover what happened.
+
+## One switch, still off
+
+[The policy](../crates/glospace-protocol/src/policy.rs) has a separate switch for this operation. Before every mutating report the transport asks it whether the open transaction admits only the one fixed payload and cannot finish without a settled save. With the switch on, every other operation stays refused, including Side, Both, other effects, repeated actions and calibration. `sh scripts/check-solid-candidate.sh` tests a temporary copy with the switch on. This checkout stays off.
+
+The person accepts [one short notice](../crates/glospace-core/src/shared_solid.rs) before the first change. It covers possible loss of stored settings, the shared color and what happens after an unclear result. The interface then shows Applying, Processing and Applied. It says that storage is not verified. While a color is being processed the window waits before it closes.
+
+## The way out of a stop
+
+A stop exists because a save may still be pending in the keyboard's working memory. That memory needs power and this wired model takes it from the cable. So [recovery](../crates/glospace-protocol/src/recovery.rs) is built around a real power removal:
+
+1. The recorded keyboard must be connected and stay so for 30 seconds before GloSpace asks for the cable. This is a precaution for a save still running, not a limit known from the firmware.
+2. The keyboard must then leave its USB port for ten seconds and return **to the same port** as a new connection. The hub that reports the port has to stay visible meanwhile.
+3. The person confirms that it is the same keyboard, that all lights went out and that it works normally. Any other answer keeps the stop.
+4. GloSpace listens for ten quiet seconds, then reads the active profile and firmware labels. An invalid profile keeps the stop. Nothing is changed or sent again.
+5. The stopped record is kept as `342d-e3f0.stopped-N.json`. Only then does access return.
+
+**What starts the steps again,** with the full 30 seconds: unplugging too early, returning too soon, another connection without a seen absence, a hub that disappears too, or more than one second between two looks. Suspend and a paused program count as such a gap. So does restarting GloSpace, because no progress is stored.
+
+**What ends recovery and keeps the stop:** a second keyboard of this model, another port or identity, a connection that is not new, or a failed read afterwards. A list of USB devices that cannot be read, is empty or lacks the hub is never taken as an unplugged keyboard.
+
+| What happened | Result |
+|---|---|
+| Failure before sending | No stop. Trying again is allowed. |
+| Sending was interrupted, a marker was missing, GloSpace ended early or the connection was lost | Stop with its own explanation. All use the steps above, because none shows what the keyboard still holds. |
+| The keyboard behaves abnormally | Stays stopped. Manufacturer support. |
+| Any other operation, or a damaged record | Stays stopped. No reviewed recovery. |
+
+**Limits.**
+
+- GloSpace looks four times a second. It does not observe continuously and cannot see power. A system that removes the device in software looks the same as a pulled cable, so the confirmed lights matter.
+- That power loss clears the pending work is an inference from how such memory works. If startup left old memory in place, every ordinary plug-in would share that risk.
+- GloSpace has no unique serial number to rely on. The port and the person's answer identify the keyboard. A swapped keyboard at the same port would look the same.
+- If that port is no longer usable or got another number, recovery is not possible. There is no override.
+- A successful recovery does not show that stored settings are intact. Check profiles, key assignments and lighting afterwards.
+
+If the disk fails while access is released, GloSpace shows the last confirmed record again and says whether access is still paused. **The recovery has not been run on a keyboard.**
 
 ## Storage exposure
 

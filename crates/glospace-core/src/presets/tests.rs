@@ -394,17 +394,27 @@ fn incompatible_or_invalid_apply_fails_before_device_access() {
         vendor_id: 0x342d,
         product_id: 0xe3f0,
     };
-    assert!(
-        apply_preset(&AppConfig::default(), &preset, &descriptor, 0, 0)
-            .unwrap_err()
-            .contains("mismatch")
-    );
+    assert!(apply_preset(
+        &AppConfig::default(),
+        &preset,
+        &descriptor,
+        0,
+        0,
+        &mut |_| {}
+    )
+    .unwrap_err()
+    .contains("mismatch"));
     preset.polling_rate_hz = Some(1000);
-    assert!(
-        apply_preset(&AppConfig::default(), &preset, &descriptor, 0, 0)
-            .unwrap_err()
-            .contains("not safe")
-    );
+    assert!(apply_preset(
+        &AppConfig::default(),
+        &preset,
+        &descriptor,
+        0,
+        0,
+        &mut |_| {}
+    )
+    .unwrap_err()
+    .contains("not safe"));
 }
 
 fn composition(p: &Preset) -> CompositionPreview {

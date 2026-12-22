@@ -46,8 +46,15 @@ fn help_matches_distribution_and_does_not_advertise_blocked_writers() {
     let help = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         help.contains("Hardware changes are disabled"),
-        !glospace_protocol::MANUAL_CONFIGURATION
+        !glospace_protocol::shared_solid_enabled()
     );
+    for command in ["recover", "shared-solid-notice"] {
+        assert_eq!(
+            help.split_whitespace().any(|token| token == command),
+            glospace_protocol::shared_solid_enabled(),
+            "{command}"
+        );
+    }
     for command in [
         "set-profile",
         "set-actuation",
@@ -521,4 +528,40 @@ fn preview_refuses_preserving_paired_and_side_solid_before_discovery() {
         assert!(err.contains(glospace_protocol::OBSERVATION_ONLY), "{err}");
         assert!(!err.contains("TX ["));
     }
+}
+
+#[test]
+fn solid_notice_and_recovery_work_on_local_files_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = cli()
+            .env("HOME", tmp.path())
+            .env("XDG_RUNTIME_DIR", tmp.path())
+            .args(["--trace-hid"])
+            .args(args)
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let state = tmp.path().join(".local/state/glospace");
+    let (ok, shown, _) = run(&["shared-solid-notice"]);
+    assert!(ok && shown.contains("settings can be lost") && !state.exists());
+    assert!(run(&["shared-solid-notice", "--accept"]).0);
+    assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1);
+
+    let enabled = glospace_protocol::shared_solid_enabled();
+    let (ok, shown, err) = run(&["recover"]);
+    assert_eq!(ok, enabled, "{err}");
+    if enabled {
+        assert!(shown.contains("Nothing to recover."));
+    }
+    // A stop from any other operation has no way out, whatever the policy.
+    let record = r#"{"version":1,"device":1,"connection":1,"target":{"Pair":[0,0]},"first_command":8,"phase":"Ambiguous","selector_matched":false}"#;
+    let file = state.join("342d-e3f0.json");
+    std::fs::write(&file, record).unwrap();
+    let (ok, _, err) = run(&["recover"]);
+    assert!(!ok && !err.contains("TX ["));
+    assert!(!enabled || err.contains("No reviewed recovery"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), record);
 }

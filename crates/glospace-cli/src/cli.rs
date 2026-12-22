@@ -40,6 +40,16 @@ pub(crate) struct DeviceListEntry {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
+    /// Release a stop left by an unclear shared Solid. Asks you to unplug the keyboard.
+    #[command(hide = !glospace_protocol::shared_solid_enabled())]
+    Recover,
+    /// Show the notice for the shared Solid color. It must be accepted once.
+    #[command(hide = !glospace_protocol::shared_solid_enabled())]
+    SharedSolidNotice {
+        /// Confirm that you have read it
+        #[arg(long)]
+        accept: bool,
+    },
     /// Preview solid reports without clearing overrides. Keybed can change all zones.
     SetZoneLighting {
         #[arg(long, value_parser = ["keybed", "side", "both"])]

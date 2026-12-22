@@ -813,7 +813,7 @@ fn composition_apply_requires_active_target_and_deliberate_click() {
     let hint = if glospace_core::MANUAL_CONFIGURATION {
         "entire override table"
     } else {
-        "Local editing only"
+        glospace_core::shared_solid::NOT_IN_THIS_BUILD
     };
     for label in ["Outer lighting", hint, "Apply"] {
         assert!(text.contains(label), "{text}");
@@ -873,7 +873,7 @@ fn composition_animated_outer_and_custom_badge_are_explicit_in_saved_apply() {
         if glospace_core::MANUAL_CONFIGURATION {
             "entire override table"
         } else {
-            "Local editing only"
+            glospace_core::shared_solid::NOT_IN_THIS_BUILD
         },
     ] {
         assert!(text.contains(label), "{text}");
@@ -922,7 +922,7 @@ fn saved_outer_animations_including_digital_times_require_consent() {
         if glospace_core::MANUAL_CONFIGURATION {
             "entire override table"
         } else {
-            "Local editing only"
+            glospace_core::shared_solid::NOT_IN_THIS_BUILD
         },
     ] {
         assert!(text.contains(label), "{text}");
@@ -1857,6 +1857,7 @@ fn apply_feedback_requires_complete_success_and_belongs_to_the_original_context(
                 .data(|d| d.get_temp(egui::Id::new("apply-owner")))
                 .unwrap();
             app.pending_target = Some(PendingTarget {
+                solid: None,
                 submission: None,
                 id: "fixture".into(),
                 path: "/not-a-device".into(),
@@ -1970,6 +1971,7 @@ fn completion_records_captured_pair_only_after_full_success_and_keeps_drafts() {
             draft.clone()
         };
         app.pending_target = Some(PendingTarget {
+            solid: None,
             id: "fixture".into(),
             path: "/not-a-device".into(),
             connection: 0,
@@ -2404,9 +2406,9 @@ fn shared_menu_solid_is_one_preserving_report_even_for_an_unsaved_draft() {
         &[7, 7, 10, 8, 9, 0x12, 0x34, 0xff, 0x91]
     );
     assert!(base.payload()[9..].iter().all(|&b| b == 0));
-    if !glospace_core::MANUAL_CONFIGURATION {
+    if !glospace_core::shared_solid_enabled() {
         assert_eq!(
-            apply_preset(&app.config, &draft, &app.devices[0], 0, 0).unwrap_err(),
+            apply_preset(&app.config, &draft, &app.devices[0], 0, 0, &mut |_| {}).unwrap_err(),
             glospace_core::OBSERVATION_ONLY
         );
     }

@@ -92,15 +92,31 @@ fn wait_for_next_attempt(deadline: Instant) -> bool {
     Instant::now() < deadline
 }
 
+/// A process being spawned briefly shares every open lock of this one. Tests
+/// that look at a lock's owner must not overlap with that.
+#[cfg(test)]
+pub(crate) mod spawning {
+    use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+    static SPAWNING: RwLock<()> = RwLock::new(());
+
+    pub fn no_spawning() -> RwLockReadGuard<'static, ()> {
+        SPAWNING.read().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn spawning() -> RwLockWriteGuard<'static, ()> {
+        SPAWNING.write().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{spawning::no_spawning, *};
     use std::sync::mpsc;
 
     // Use independent open file descriptions, exactly as different clients do.
     // The channels order the failed probe and release without timing guesses.
     #[test]
     fn manual_contender_waits_for_release_then_excludes_other_clients() {
+        let _alone = no_spawning();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device.lock");
         let observer = ProcessLock::acquire_file(&path).unwrap();
@@ -134,6 +150,7 @@ mod tests {
 
     #[test]
     fn held_lock_expires_busy_and_open_errors_do_not_wait() {
+        let _alone = no_spawning();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device.lock");
         let owner = ProcessLock::acquire_file(&path).unwrap();

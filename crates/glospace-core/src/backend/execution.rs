@@ -220,7 +220,7 @@ where
     glospace_protocol::require_manual_configuration()?;
     let api = HidApi::new().map_err(|error| format!("Unable to initialize HID: {error}"))?;
     let device = open_device(&api, path)?;
-    standalone_on_device(&device, operation, &mut on_visualization_sample)
+    standalone_on_device(device, operation, &mut on_visualization_sample)
 }
 
 pub fn execute_sequence<F>(
@@ -238,7 +238,7 @@ where
     glospace_protocol::require_manual_configuration()?;
     let api = HidApi::new().map_err(|error| format!("Unable to initialize HID: {error}"))?;
     let device = open_device(&api, path)?;
-    standalone_on_device(&device, &operations[0], &mut on_visualization_sample)
+    standalone_on_device(device, &operations[0], &mut on_visualization_sample)
 }
 
 /// Internal dispatch after the caller has checked ownership and scope.
@@ -276,11 +276,11 @@ pub fn execute_selected(
     standalone(operations)?;
     glospace_protocol::require_manual_configuration()?;
     let device = super::discovery::open_selected(descriptor)?;
-    standalone_on_device(&device, &operations[0], &mut |_, _| {})
+    standalone_on_device(device, &operations[0], &mut |_, _| {})
 }
 
 fn standalone_on_device<F: FnMut(u8, u8)>(
-    device: &GmmkDevice,
+    device: GmmkDevice,
     op: &HardwareOperation,
     callback: &mut F,
 ) -> Result<String, String> {
@@ -298,12 +298,15 @@ fn standalone_on_device<F: FnMut(u8, u8)>(
             Target::Pair(p, l)
         }
     };
-    let solid = crate::planner::shared_solid(std::slice::from_ref(op))?;
+    if let (Some(color), Target::Pair(p, l)) = (
+        crate::planner::shared_solid(std::slice::from_ref(op))?,
+        target,
+    ) {
+        crate::shared_solid::submit(device, (p, l), color, &mut |_| {})?;
+        return Ok(crate::shared_solid::COMPLETED.into());
+    }
     device.submit(target, || {
-        if let Some(expected) = solid {
-            device.restrict_to_shared_solid(expected)?;
-        }
-        let message = execute_on_device(device, op, callback)?;
+        let message = execute_on_device(&device, op, callback)?;
         if let Target::Switch(p, l) = target {
             let response = device.get_profile().map_err(|e| e.to_string())?;
             if crate::presets::active_tuple_for_apply(&response)? != (p, l) {

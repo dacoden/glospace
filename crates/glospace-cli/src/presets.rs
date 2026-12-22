@@ -305,7 +305,7 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
         layer: u8,
         /// Explicitly authorize writes. Effects cannot be backed up/read back automatically.
-        #[arg(long, hide = !glospace_protocol::MANUAL_CONFIGURATION)]
+        #[arg(long, hide = !glospace_protocol::shared_solid_enabled())]
         confirm: bool,
     },
 }
@@ -716,7 +716,7 @@ impl Presets {
                     println!("Lighting can replace effects or override tables; no automatic backup or rollback. Latency and polling can affect other contexts. Actuation also enables custom HE mode. Keep the target active throughout application.");
                 }
                 if *confirm {
-                    glospace_protocol::require_manual_configuration()?;
+                    glospace_core::shared_solid::permitted(&operations)?;
                     let device = glospace_core::discover_devices()?
                         .into_iter()
                         .find(|d| d.id == *device_id)
@@ -742,7 +742,8 @@ impl Presets {
                             preset,
                             &device,
                             profile - 1,
-                            layer - 1
+                            layer - 1,
+                            &mut |stage| println!("{}.", stage.label()),
                         )?
                     );
                     drop(guard);
@@ -756,7 +757,7 @@ impl Presets {
                             })?;
                     }
                 } else {
-                    if !glospace_protocol::MANUAL_CONFIGURATION {
+                    if glospace_core::shared_solid::permitted(&operations).is_err() {
                         println!(
                             "Preview only: no HID access. --confirm is disabled in this alpha."
                         );

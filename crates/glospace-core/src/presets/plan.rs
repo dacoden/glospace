@@ -447,6 +447,7 @@ pub fn apply_preset(
     descriptor: &DeviceDescriptor,
     profile: u8,
     layer: u8,
+    progress: &mut dyn FnMut(crate::shared_solid::Stage),
 ) -> Result<String, String> {
     preset.validate()?;
     validate_device(preset, descriptor)?;
@@ -455,15 +456,17 @@ pub fn apply_preset(
     if operations.is_empty() {
         return Ok("Preset leaves all settings unchanged".into());
     }
-    apply_selected(config, descriptor, (profile, layer), &operations)
+    apply_selected(config, descriptor, (profile, layer), &operations, progress)
 }
 
 /// Shared locked executor for selective jobs and raw addressed CLI settings.
+/// One shared Solid leaves here for its own path and reports `progress`.
 pub fn apply_selected(
     config: &crate::model::AppConfig,
     descriptor: &DeviceDescriptor,
     target: (u8, u8),
     operations: &[HardwareOperation],
+    progress: &mut dyn FnMut(crate::shared_solid::Stage),
 ) -> Result<String, String> {
     crate::planner::Planner::new(config, &descriptor.id, target)?.check_manual(operations)?;
     if descriptor.vendor_id != glospace_protocol::VENDOR_ID
@@ -472,8 +475,11 @@ pub fn apply_selected(
     {
         return Err("Unsupported manual target".into());
     }
-    glospace_protocol::require_manual_configuration()?;
-    let solid = crate::planner::shared_solid(operations)?;
+    crate::shared_solid::permitted(operations)?;
+    if let Some(color) = crate::planner::shared_solid(operations)? {
+        crate::shared_solid::apply(descriptor, target, color, progress)?;
+        return Ok(crate::shared_solid::COMPLETED.into());
+    }
     let device = crate::backend::discovery::open_selected(descriptor)?;
     let scope = if operations
         .iter()
@@ -492,9 +498,6 @@ pub fn apply_selected(
                 active_tuple_for_apply(&response)
             },
             |operation| {
-                if let Some(expected) = solid {
-                    device.restrict_to_shared_solid(expected)?;
-                }
                 crate::backend::execute_sequence_on_device(
                     &device,
                     std::slice::from_ref(operation),

@@ -21,6 +21,8 @@ impl GloSpaceApp {
             Err(error) => (AppConfig::default(), error, false),
         };
         let mut app = Self::from_config(config, config_path, status, can_save);
+        app.solid_notice_accepted = glospace_core::shared_solid::notice_accepted();
+        app.refresh_stop();
         app.foreground_lock = glospace_core::ProcessLock::acquire("foreground-ui").ok();
         app.start_job(
             &context.egui_ctx,
@@ -80,11 +82,48 @@ impl GloSpaceApp {
             notice: None,
             visualization_seconds: 5,
             confirm_reset: false,
+            solid_notice_accepted: cfg!(test),
+            solid_notice: None,
+            solid_stage: None,
+            close_requested: false,
+            stop: None,
+            recovery: None,
         }
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.receiver.is_some()
+        self.receiver.is_some() || self.recovery.as_ref().is_some_and(|r| r.running())
+    }
+
+    pub(super) fn solid_processing(&self) -> bool {
+        use glospace_core::shared_solid::Stage;
+        self.solid_stage.as_ref().is_some_and(|s| {
+            s.load(std::sync::atomic::Ordering::Relaxed) == Stage::Processing as u8
+        })
+    }
+
+    /// The result of a sent color is still being observed. Closing now would
+    /// leave it unclear, so the window closes once the result is known.
+    pub(super) fn hold_close(&mut self, context: &egui::Context) {
+        if self.solid_stage.is_some() {
+            if context.input(|i| i.viewport().close_requested()) {
+                self.close_requested = true;
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            use glospace_core::shared_solid::Stage;
+            let stage = if self.solid_processing() {
+                Stage::Processing
+            } else {
+                Stage::Checking
+            };
+            self.job_label = Some(if self.close_requested {
+                format!("{}. Closing afterwards", stage.label())
+            } else {
+                stage.label().into()
+            });
+        } else if std::mem::take(&mut self.close_requested) && self.stop.is_none() {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     pub(super) fn selected_descriptor(&self) -> Option<&DeviceDescriptor> {
@@ -211,6 +250,7 @@ impl GloSpaceApp {
         };
         self.pending_target = target.map(|(device, receipt)| super::state::PendingTarget {
             submission: None,
+            solid: None,
             id: device.id.clone(),
             path: device.path.clone(),
             connection: self
@@ -236,6 +276,13 @@ impl GloSpaceApp {
         }
         let (sender, receiver) = mpsc::channel();
         let repaint = context.clone();
+        let stage = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+        self.solid_stage = None;
+        if let JobTask::Preset(_, preset, p, l) = &task {
+            if glospace_core::shared_solid::is_solid(preset, (*p, *l)) {
+                self.solid_stage = Some(stage.clone());
+            }
+        }
         let baseline = matches!(task, JobTask::Preset(..))
             .then(|| (self.config_path.clone(), self.saved_config.clone()));
         std::thread::spawn(move || {
@@ -249,7 +296,15 @@ impl GloSpaceApp {
                 JobTask::Preset(device, preset, profile, layer) => lock()
                     .and_then(|(_guard, config)| {
                         glospace_core::presets::apply_preset(
-                            config, &preset, &device, profile, layer,
+                            config,
+                            &preset,
+                            &device,
+                            profile,
+                            layer,
+                            &mut |s| {
+                                stage.store(s as u8, std::sync::atomic::Ordering::Relaxed);
+                                repaint.request_repaint();
+                            },
                         )
                     })
                     .map(JobValue::Message),
@@ -286,6 +341,9 @@ impl GloSpaceApp {
         };
         self.receiver = None;
         self.job_label = None;
+        if self.solid_stage.take().is_some() {
+            self.refresh_stop();
+        }
         let JobFinished { effect, result } = finished;
 
         let sent_settings = self
@@ -316,7 +374,12 @@ impl GloSpaceApp {
                         .as_ref()
                         .err()
                         .map_or("Missing completion", String::as_str);
-                    self.status = "Apply failed. Check for partial changes in Debug.".into();
+                    self.status = match (&target.solid, self.stop) {
+                        // The banner explains the stop and offers the way out.
+                        (Some(_), Some(_)) => "Result unclear. Do not apply again.".into(),
+                        (Some(_), None) => reason.into(),
+                        _ => "Apply failed. Check for partial changes in Debug.".into(),
+                    };
                     self.last_apply.insert(
                         target.id,
                         format!("Failed · {label} · {reason} · Partial changes possible."),
@@ -339,6 +402,10 @@ impl GloSpaceApp {
                         self.last_apply.insert(target.id, format!("Sent · {label} · Save failed · {error} · Hardware contents unverified"));
                         return;
                     }
+                }
+                if let Some(scope) = target.solid {
+                    let text = glospace_core::shared_solid::COMPLETED.into();
+                    self.post(scope, NoticeKind::Info, text, Some(10));
                 }
                 if let Some(ApplyFeedback::Applying(owner)) = applying {
                     self.apply_feedback = Some(ApplyFeedback::Applied(

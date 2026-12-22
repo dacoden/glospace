@@ -9,6 +9,7 @@
 - Connected devices share rows of two equal cards when both fit, and stack in narrow or enlarged windows.
 - Pointing at tabs, options and list entries recolors them without moving or resizing anything.
 - `Unsaved` appears beside the preset name. Save confirmations are brief and stay with the preset they belong to.
+- Prepare one keyboard change, the shared Solid color, with a first-use notice, visible progress and a guided recovery. It stays disabled in this source.
 - Explain the travel display and switch calibration. Both remain unavailable.
 
 ## GloSpace v0.1.0-alpha.1 — Developer Preview

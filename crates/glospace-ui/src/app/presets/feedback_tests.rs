@@ -306,9 +306,179 @@ fn observation_policy_still_saves_locally_and_explains_apply() {
     fixture.click(&mut app, "Apply");
     if !glospace_core::MANUAL_CONFIGURATION {
         assert!(app.receiver.is_none() && app.apply_feedback.is_none());
-        assert!(find(&fixture.text(&mut app), "Local editing only").is_some());
+        assert!(find(
+            &fixture.text(&mut app),
+            glospace_core::shared_solid::NOT_IN_THIS_BUILD
+        )
+        .is_some());
         assert!(find(&fixture.text(&mut app), "Unsaved").is_some());
         fixture.click(&mut app, "Save");
         assert!(find(&fixture.text(&mut app), "Saved").is_some());
     }
+}
+
+fn solid(rgb: [u8; 3]) -> PresetLighting {
+    let color = Color {
+        rgb,
+        brightness: 40,
+    };
+    PresetLighting::Zones {
+        keybed: Some(color),
+        side: None,
+    }
+}
+
+#[test]
+fn first_solid_shows_the_notice_once_and_only_then_applies() {
+    use glospace_core::shared_solid::{NOTICE, NOTICE_TITLE};
+    let (fixture, mut app) = Fixture::new("notice");
+    app.solid_notice_accepted = false;
+    edit(&mut app, "one", solid([0, 255, 0]));
+    fixture.click(&mut app, "Apply");
+    if !glospace_core::shared_solid_enabled() {
+        assert!(find(&fixture.text(&mut app), NOTICE_TITLE).is_none());
+        assert!(app.simulation.profiles.is_empty());
+        return;
+    }
+    let shown = fixture.text(&mut app);
+    assert!(find(&shown, NOTICE_TITLE).is_some());
+    assert_eq!(
+        shown.iter().filter(|(t, _)| NOTICE.contains(&&**t)).count(),
+        NOTICE.len()
+    );
+    assert!(app.simulation.profiles.is_empty());
+    fixture.click(&mut app, "Cancel");
+    assert!(!app.solid_notice_accepted && app.simulation.profiles.is_empty());
+    fixture.click(&mut app, "Apply");
+    fixture.click(&mut app, "I understand, apply");
+    assert!(app.solid_notice_accepted && app.solid_notice.is_none());
+    assert_eq!(app.simulation.profiles.len(), 1);
+    // Later changes ask nothing.
+    app.simulation.profiles.clear();
+    edit(&mut app, "one", solid([0, 0, 255]));
+    fixture.click(&mut app, "Apply");
+    assert!(find(&fixture.text(&mut app), NOTICE_TITLE).is_none());
+    assert_eq!(app.simulation.profiles.len(), 1);
+}
+
+#[test]
+fn a_solid_reports_its_stage_and_result_without_claiming_storage() {
+    use crate::app::{
+        state::{PendingTarget, Scope},
+        JobFinished, JobValue,
+    };
+    use glospace_core::{
+        shared_solid::{Stage, COMPLETED},
+        Stop,
+    };
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+    for (result, stop, expected) in [
+        (Ok(()), false, COMPLETED),
+        (
+            Err("Nothing was sent. Busy"),
+            false,
+            "Nothing was sent. Busy",
+        ),
+        (
+            Err("Result unclear."),
+            true,
+            "Result unclear. Do not apply again.",
+        ),
+    ] {
+        let (fixture, mut app) = Fixture::new("stages");
+        edit(&mut app, "one", solid([0, 255, 0]));
+        fixture.text(&mut app);
+        let owner = fixture
+            .ctx
+            .data(|d| d.get_temp(egui::Id::new("apply-owner")))
+            .unwrap();
+        app.pending_target = Some(PendingTarget {
+            solid: Some(Scope::Preset(PresetKind::Lighting, "one".into())),
+            submission: None,
+            id: "fixture".into(),
+            path: app.devices[0].path.clone(),
+            connection: 0,
+            polling: None,
+            receipt: Some("Solid".into()),
+        });
+        let (send, receive) = mpsc::channel();
+        app.receiver = Some(receive);
+        let stage = Arc::new(std::sync::atomic::AtomicU8::new(Stage::Checking as u8));
+        app.solid_stage = Some(stage.clone());
+        app.apply_feedback = Some(crate::app::state::ApplyFeedback::Applying(owner));
+        for (now, button) in [
+            (Stage::Checking, "Applying"),
+            (Stage::Processing, "Processing"),
+        ] {
+            stage.store(now as u8, Ordering::Relaxed);
+            app.hold_close(&fixture.ctx);
+            let shown = fixture.text(&mut app);
+            assert!(find(&shown, button).is_some(), "{shown:?}");
+            assert!(shown.iter().any(|(t, _)| t.starts_with(now.label())));
+        }
+        if stop {
+            app.stop = Some(Stop {
+                reason: "Fixture",
+                recoverable: true,
+            });
+        }
+        send.send(JobFinished {
+            effect: JobEffect::Tool,
+            result: result
+                .map(|_| JobValue::Message("done".into()))
+                .map_err(str::to_owned),
+        })
+        .unwrap();
+        app.poll_job(&fixture.ctx);
+        app.hold_close(&fixture.ctx);
+        let shown = fixture.text(&mut app);
+        assert!(find(&shown, expected).is_some(), "{expected} {shown:?}");
+        assert_eq!(find(&shown, "Keyboard access is paused.").is_some(), stop);
+        assert!(app.solid_stage.is_none() && app.job_label.is_none());
+        assert_eq!(
+            fixture
+                .ctx
+                .data(|d| d.get_temp::<bool>(egui::Id::new("apply-enabled"))),
+            Some(!stop && result.is_err() && glospace_core::shared_solid_enabled()),
+        );
+    }
+}
+
+#[test]
+fn the_window_waits_for_a_running_solid_before_closing() {
+    let (fixture, mut app) = Fixture::new("close");
+    let commands = |app: &mut GloSpaceApp, close: bool| {
+        let mut input = egui::RawInput::default();
+        if close {
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
+        }
+        let mut output = fixture.ctx.run_ui(input, |ui| app.hold_close(ui.ctx()));
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    };
+    use egui::ViewportCommand::{CancelClose, Close};
+    assert!(!commands(&mut app, true).contains(&CancelClose));
+    app.solid_stage = Some(Default::default());
+    assert!(commands(&mut app, true).contains(&CancelClose));
+    assert!(app.job_label.as_ref().unwrap().contains("Closing"));
+    assert!(commands(&mut app, false).is_empty());
+    app.solid_stage = None;
+    assert!(commands(&mut app, false).contains(&Close));
+    assert!(!commands(&mut app, false).contains(&Close));
+    // An unclear result keeps the window open to explain it.
+    app.solid_stage = Some(Default::default());
+    commands(&mut app, true);
+    app.solid_stage = None;
+    app.stop = Some(glospace_core::Stop {
+        reason: "Fixture",
+        recoverable: true,
+    });
+    assert!(!commands(&mut app, false).contains(&Close));
 }
