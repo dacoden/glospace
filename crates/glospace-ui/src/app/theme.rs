@@ -91,6 +91,14 @@ pub(super) fn install(ctx: &egui::Context, compact: bool) {
         if style.visuals.dark_mode {
             dark(&mut style.visuals);
         }
+        // Pointing changes color only: no growing outline, corner or scroll bar.
+        // The active state keeps its heavier line, which marks keyboard focus.
+        let w = &mut style.visuals.widgets;
+        w.hovered.corner_radius = w.inactive.corner_radius;
+        w.hovered.fg_stroke.width = w.inactive.fg_stroke.width;
+        w.hovered.expansion = w.inactive.expansion;
+        style.spacing.scroll.floating_width = 6.;
+        style.spacing.scroll.bar_width = 6.;
     });
 }
 
@@ -136,6 +144,41 @@ pub(super) fn workspace_frame(visuals: &Visuals) -> egui::Frame {
         .stroke(Stroke::new(1., p.outline))
         .inner_margin(13)
         .corner_radius(10)
+}
+
+/// A tab, toggle or list entry. egui gives an unselected one a frame only while it
+/// is hovered, yet always subtracts the outline from its padding, so with this
+/// theme's outlines it would grow and push its neighbors. Here the frame is always
+/// present and is transparent at rest.
+pub(super) fn option<'a>(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: impl egui::IntoAtoms<'a>,
+) -> egui::Response {
+    let saved = ui.style().clone();
+    if !selected {
+        let rest = &mut ui.visuals_mut().widgets.inactive;
+        rest.weak_bg_fill = Color32::TRANSPARENT;
+        rest.bg_stroke.color = Color32::TRANSPARENT;
+    }
+    let response = ui.add(egui::Button::new(label).selected(selected).frame(true));
+    ui.set_style(saved);
+    response
+}
+
+/// An option that stores its value when chosen.
+pub(super) fn choice<'a, T: PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    value: T,
+    label: impl egui::IntoAtoms<'a>,
+) -> egui::Response {
+    let mut response = option(ui, *current == value, label);
+    if response.clicked() && *current != value {
+        *current = value;
+        response.mark_changed();
+    }
+    response
 }
 
 /// Same track and handle for every slider. The filled part takes the release
@@ -265,6 +308,59 @@ mod tests {
             pre.is_empty() || RELEASE.label == pre.split('.').next(),
             "update RELEASE for {pre}"
         );
+    }
+
+    #[test]
+    fn hovering_changes_no_outline_of_any_control() {
+        use eframe::egui::{pos2, Event, RawInput, Rect, Shape};
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let ctx = egui::Context::default();
+            install(&ctx, false);
+            ctx.set_theme(theme);
+            let frame = |at: Option<egui::Pos2>| {
+                let mut controls = Vec::new();
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 200.))),
+                    events: vec![at.map_or(Event::PointerGone, Event::PointerMoved)],
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut value = 40.;
+                        controls = vec![
+                            option(ui, false, "Off").rect,
+                            option(ui, true, "On").rect,
+                            ui.button("Button").rect,
+                            ui.checkbox(&mut true, "Check").rect,
+                            slider(ui, egui::Slider::new(&mut value, 0. ..=100.)).rect,
+                            egui::ComboBox::from_id_salt("list")
+                                .selected_text("List")
+                                .show_ui(ui, |_| {})
+                                .response
+                                .rect,
+                        ];
+                    });
+                });
+                output.textures_delta.clear();
+                let painted: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Rect(r) => Some((r.rect, r.corner_radius)),
+                        _ => None,
+                    })
+                    .collect();
+                (controls, painted)
+            };
+            frame(None);
+            let rest = frame(None);
+            for control in rest.0.clone() {
+                for _ in 0..2 {
+                    frame(Some(control.center()));
+                }
+                assert_eq!(frame(Some(control.center())), rest, "{theme:?} {control:?}");
+            }
+        }
     }
 
     #[test]

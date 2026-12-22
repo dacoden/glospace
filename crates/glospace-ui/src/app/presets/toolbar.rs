@@ -111,9 +111,13 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.label("Layout");
                     for layout in KeyboardLayout::ALL {
-                        changed |= ui
-                            .selectable_value(&mut draft.layout, layout, layout.label())
-                            .changed();
+                        changed |= crate::app::theme::choice(
+                            ui,
+                            &mut draft.layout,
+                            layout,
+                            layout.label(),
+                        )
+                        .changed();
                     }
                 });
                 if ui
@@ -211,7 +215,12 @@ impl Editor {
                         .truncate()
                         .show_ui(ui, |ui| {
                             let mut chosen = self.selected.clone();
-                            ui.selectable_value(&mut chosen, String::new(), "Profile settings");
+                            crate::app::theme::choice(
+                                ui,
+                                &mut chosen,
+                                String::new(),
+                                "Profile settings",
+                            );
                             for (id, preset) in app
                                 .config
                                 .presets
@@ -223,7 +232,7 @@ impl Editor {
                                 if edited {
                                     label = label.color(theme::palette(ui.visuals()).attention);
                                 }
-                                ui.selectable_value(&mut chosen, id.clone(), label)
+                                crate::app::theme::choice(ui, &mut chosen, id.clone(), label)
                                     .on_hover_text(if edited {
                                         format!("{id} · Unsaved")
                                     } else {

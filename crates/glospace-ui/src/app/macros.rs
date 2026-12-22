@@ -94,7 +94,7 @@ impl Editor {
                     )
                     .show_ui(ui, |ui| {
                         for (&id, seq) in &app.config.macros {
-                            ui.selectable_value(&mut selected, Some(id), &seq.name)
+                            crate::app::theme::choice(ui, &mut selected, Some(id), &seq.name)
                                 .on_hover_text(id.to_string());
                         }
                     });
@@ -314,7 +314,7 @@ fn input_picker(ui: &mut egui::Ui, input: &mut Action) {
                     ui.strong(category);
                     prev = category;
                 }
-                ui.selectable_value(input, action, name);
+                crate::app::theme::choice(ui, input, action, name);
             }
         });
 }

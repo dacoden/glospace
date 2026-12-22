@@ -288,11 +288,11 @@ fn lighting_controls(ui: &mut egui::Ui, preset: &mut Preset, default_color: Colo
                     .width(206.)
                     .show_ui(ui, |ui| {
                         for (name, option) in options {
-                            ui.selectable_value(scope, option, name);
+                            crate::app::theme::choice(ui, scope, option, name);
                         }
-                        ui.selectable_value(scope, clear, "Solid + clear overrides");
+                        crate::app::theme::choice(ui, scope, clear, "Solid + clear overrides");
                         if let Some(zones) = ui.data(|d| d.get_temp::<PresetLighting>(paired)) {
-                            ui.selectable_value(scope, zones, "Saved solid zones");
+                            crate::app::theme::choice(ui, scope, zones, "Saved solid zones");
                         }
                     });
             };
@@ -377,7 +377,7 @@ fn lighting_controls(ui: &mut egui::Ui, preset: &mut Preset, default_color: Colo
                             for (value, label) in
                                 [(0, "Shared"), (1, "Side only"), (2, "Shared + side")]
                             {
-                                ui.selectable_value(&mut target, value, label);
+                                crate::app::theme::choice(ui, &mut target, value, label);
                             }
                         });
                         if target != previous {

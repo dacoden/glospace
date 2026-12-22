@@ -33,15 +33,14 @@ pub(super) fn selector(
     };
     let mut choice = current;
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut choice, 0, "Shared effect")
+        crate::app::theme::choice(ui, &mut choice, 0, "Shared effect")
             .on_hover_text("Change the base across keys, badge and strips.");
-        ui.selectable_value(&mut choice, 1, "Individual keys")
+        crate::app::theme::choice(ui, &mut choice, 1, "Individual keys")
             .on_hover_text("Replace overrides and leave the base unchanged.");
         ui.add_enabled_ui(preset.layout == KeyboardLayout::Iso, |ui| {
-            ui.selectable_value(&mut choice, 2, "Keybed + outer")
-                .on_hover_text(
-                    "Static keybed, shared strips and optional custom key or badge colors.",
-                );
+            crate::app::theme::choice(ui, &mut choice, 2, "Keybed + outer").on_hover_text(
+                "Static keybed, shared strips and optional custom key or badge colors.",
+            );
         });
     });
     if current == choice {
@@ -171,19 +170,16 @@ pub(super) fn outer_controls(
         .width(206.)
         .selected_text(current)
         .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(
-                    breathing.is_none() && palette.is_none() && animation.is_none(),
-                    "Solid",
-                )
-                .clicked()
+            if crate::app::theme::option(
+                ui,
+                breathing.is_none() && palette.is_none() && animation.is_none(),
+                "Solid",
+            )
+            .clicked()
             {
                 (*breathing, *palette, *animation) = (None, None, None);
             }
-            if ui
-                .selectable_label(breathing.is_some(), "Breathing")
-                .clicked()
-            {
+            if crate::app::theme::option(ui, breathing.is_some(), "Breathing").clicked() {
                 (*breathing, *palette, *animation) = (Some(speed), None, None);
             }
             for effect in [
@@ -192,12 +188,12 @@ pub(super) fn outer_controls(
                 OuterPalette::GloriousMode,
                 OuterPalette::HeartbeatSensor,
             ] {
-                if ui
-                    .selectable_label(
-                        palette.is_some_and(|p| p.effect == effect),
-                        effect.linked().label(),
-                    )
-                    .clicked()
+                if crate::app::theme::option(
+                    ui,
+                    palette.is_some_and(|p| p.effect == effect),
+                    effect.linked().label(),
+                )
+                .clicked()
                 {
                     let settings = OuterPaletteSettings {
                         effect,
@@ -217,12 +213,12 @@ pub(super) fn outer_controls(
                     .into_iter()
                     .filter(|e| e.reactive() == reactive)
                 {
-                    if ui
-                        .selectable_label(
-                            animation.is_some_and(|w| w.effect == effect),
-                            effect.label(),
-                        )
-                        .clicked()
+                    if crate::app::theme::option(
+                        ui,
+                        animation.is_some_and(|w| w.effect == effect),
+                        effect.label(),
+                    )
+                    .clicked()
                     {
                         (*breathing, *palette, *animation) =
                             (None, None, Some(OuterEffectSettings { effect, speed }));

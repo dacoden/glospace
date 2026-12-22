@@ -240,7 +240,12 @@ impl Editor {
                     .selected_text(&templates[&self.template].name)
                     .show_ui(ui, |ui| {
                         for (id, template) in &templates {
-                            ui.selectable_value(&mut self.template, id.clone(), &template.name);
+                            crate::app::theme::choice(
+                                ui,
+                                &mut self.template,
+                                id.clone(),
+                                &template.name,
+                            );
                         }
                     });
                 if ui.button("Create from template").clicked() {

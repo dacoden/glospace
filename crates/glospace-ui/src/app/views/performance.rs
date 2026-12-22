@@ -161,8 +161,8 @@ fn tune(
             if omit(ui, "Actuation", travel.is_some()) {
                 *travel = None;
             }
-            changed |= ui.selectable_value(per_key, false, "All keys").changed();
-            changed |= ui.selectable_value(per_key, true, "Per key").changed();
+            changed |= crate::app::theme::choice(ui, per_key, false, "All keys").changed();
+            changed |= crate::app::theme::choice(ui, per_key, true, "Per key").changed();
             if *per_key {
                 ui.label(format!(
                     "{} assigned   ·   {} Rapid Trigger",
@@ -307,7 +307,12 @@ pub(in crate::app) fn preset(
                     draft.input_latency_ms = None;
                 }
                 for ms in [0, 2, 8, 16] {
-                    ui.selectable_value(&mut draft.input_latency_ms, Some(ms), format!("{ms} ms"));
+                    crate::app::theme::choice(
+                        ui,
+                        &mut draft.input_latency_ms,
+                        Some(ms),
+                        format!("{ms} ms"),
+                    );
                 }
             });
         };
@@ -320,8 +325,7 @@ pub(in crate::app) fn preset(
                 #[cfg(test)]
                 ui.data_mut(|d| d.insert_temp(egui::Id::new("shown-rate"), current));
                 for rate in [2000, 4000, 8000] {
-                    if ui
-                        .selectable_label(current == Some(rate), format!("{rate} Hz"))
+                    if crate::app::theme::option(ui, current == Some(rate), format!("{rate} Hz"))
                         .clicked()
                     {
                         // An explicit click can send a saved preference after restart.

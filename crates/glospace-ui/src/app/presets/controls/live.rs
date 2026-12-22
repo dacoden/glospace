@@ -472,17 +472,17 @@ fn edit(ui: &mut Ui, preset: &mut Preset, board: &Board, selected: &Keys) {
             {
                 clear = true;
             }
-            set |= ui
-                .selectable_label(
-                    !mixed && !mode && table.contains_key(selected.first().unwrap()),
-                    "Steady",
-                )
-                .clicked();
+            set |= crate::app::theme::option(
+                ui,
+                !mixed && !mode && table.contains_key(selected.first().unwrap()),
+                "Steady",
+            )
+            .clicked();
             if set {
                 mode = false;
             }
             if preset.layout == KeyboardLayout::Iso
-                && ui.selectable_label(!mixed && mode, "Breathing").clicked()
+                && crate::app::theme::option(ui, !mixed && mode, "Breathing").clicked()
             {
                 mode = true;
                 set = true;

@@ -44,7 +44,7 @@ impl GloSpaceApp {
                 (Theme::Dark, "Dark"),
                 (Theme::Light, "Light"),
             ] {
-                ui.selectable_value(&mut prefs.theme, value, label);
+                crate::app::theme::choice(ui, &mut prefs.theme, value, label);
             }
         });
         theme::slider(
@@ -63,7 +63,7 @@ impl GloSpaceApp {
                 (PreviewRate::Fps30, "30 FPS"),
                 (PreviewRate::Fps60, "60 FPS"),
             ] {
-                ui.selectable_value(&mut prefs.preview_rate, value, label);
+                crate::app::theme::choice(ui, &mut prefs.preview_rate, value, label);
             }
         });
 

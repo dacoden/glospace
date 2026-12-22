@@ -23,7 +23,7 @@ impl GloSpaceApp {
                     ui.add_space(4.);
                     if connected {
                         for (page, label) in Page::DEVICE_PAGES {
-                            ui.selectable_value(&mut self.page, page, label);
+                            crate::app::theme::choice(ui, &mut self.page, page, label);
                         }
                     }
                 },
@@ -87,7 +87,7 @@ impl GloSpaceApp {
                 .truncate()
                 .show_ui(ui, |ui| {
                     for i in 0..settings.profiles.len() {
-                        ui.selectable_value(&mut next.0, i, profile_name(i));
+                        crate::app::theme::choice(ui, &mut next.0, i, profile_name(i));
                     }
                 });
             if self.page == Page::Overview {
@@ -107,7 +107,7 @@ impl GloSpaceApp {
                 .truncate()
                 .show_ui(ui, |ui| {
                     for i in 0..settings.profile().layers.len() {
-                        ui.selectable_value(&mut next.1, i, layer_name(i));
+                        crate::app::theme::choice(ui, &mut next.1, i, layer_name(i));
                     }
                 });
             if self.page == Page::Overview {

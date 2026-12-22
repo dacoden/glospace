@@ -104,7 +104,7 @@ impl GloSpaceApp {
                     .selected_text(layout.label())
                     .show_ui(ui, |ui| {
                         for option in KeyboardLayout::ALL {
-                            ui.selectable_value(&mut layout, option, option.label());
+                            crate::app::theme::choice(ui, &mut layout, option, option.label());
                         }
                     });
             })

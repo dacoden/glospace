@@ -54,30 +54,30 @@ fn picker(ui: &mut egui::Ui, state: &mut Picker, macros: &Library) -> Option<Act
         egui::ComboBox::from_id_salt("category")
             .selected_text(state.category.unwrap_or("All actions"))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.category, None, "All actions");
+                crate::app::theme::choice(ui, &mut state.category, None, "All actions");
                 if !macros.is_empty() {
-                    ui.selectable_value(&mut state.category, Some("Macros"), "Macros");
+                    crate::app::theme::choice(ui, &mut state.category, Some("Macros"), "Macros");
                 }
                 let mut last = "";
                 for (_, group, _) in Action::choices() {
                     if group != last {
-                        ui.selectable_value(&mut state.category, Some(group), group);
+                        crate::app::theme::choice(ui, &mut state.category, Some(group), group);
                         last = group;
                     }
                 }
             });
         if state.category == Some("Macros") {
             for mode in Mode::ALL {
-                ui.selectable_value(&mut state.mode, mode, mode.label());
+                crate::app::theme::choice(ui, &mut state.mode, mode, mode.label());
             }
             return;
         }
         egui::ComboBox::from_id_salt("modifier")
             .selected_text(state.modifier.map_or("No modifier", Modifier::label))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.modifier, None, "No modifier");
+                crate::app::theme::choice(ui, &mut state.modifier, None, "No modifier");
                 for m in Modifier::ALL {
-                    ui.selectable_value(&mut state.modifier, Some(m), m.label());
+                    crate::app::theme::choice(ui, &mut state.modifier, Some(m), m.label());
                 }
             });
         if let Some(first) = state.modifier {
@@ -87,10 +87,10 @@ fn picker(ui: &mut egui::Ui, state: &mut Picker, macros: &Library) -> Option<Act
             egui::ComboBox::from_id_salt("second-modifier")
                 .selected_text(state.second.map_or("Add modifier", Modifier::label))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut state.second, None, "No second modifier");
+                    crate::app::theme::choice(ui, &mut state.second, None, "No second modifier");
                     for m in Modifier::ALL {
                         if m != first {
-                            ui.selectable_value(&mut state.second, Some(m), m.label());
+                            crate::app::theme::choice(ui, &mut state.second, Some(m), m.label());
                         }
                     }
                 });

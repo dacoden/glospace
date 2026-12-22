@@ -20,6 +20,8 @@ pub(crate) use state::GloSpaceApp;
 use state::Page;
 pub(crate) use theme::BOARD;
 #[cfg(test)]
+mod hover_tests;
+#[cfg(test)]
 mod simulation;
 #[cfg(test)]
 mod snapshots;

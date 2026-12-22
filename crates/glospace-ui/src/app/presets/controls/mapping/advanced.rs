@@ -121,7 +121,7 @@ impl Form {
             .selected_text(name.unwrap_or("Skip"))
             .show_ui(ui, |ui| {
                 ui.add_enabled_ui(allow_skip, |ui| {
-                    ui.selectable_value(&mut usage, None, "Skip");
+                    crate::app::theme::choice(ui, &mut usage, None, "Skip");
                 })
                 .response
                 .on_disabled_hover_text("Keep at least one press action.");
@@ -131,7 +131,7 @@ impl Form {
                             other != i && stage.is_some_and(|s| s.usage == id)
                         });
                     ui.add_enabled_ui(!used, |ui| {
-                        ui.selectable_value(&mut usage, Some(id), name);
+                        crate::app::theme::choice(ui, &mut usage, Some(id), name);
                     })
                     .response
                     .on_disabled_hover_text("Already assigned to another stage.");
@@ -208,7 +208,7 @@ impl Form {
                 Kind::Toggle => {
                     key_choice(ui, "Output", &mut self.toggle);
                     for style in [ToggleStyle::Hold, ToggleStyle::Retrigger] {
-                        ui.selectable_value(&mut self.style, style, style.label());
+                        crate::app::theme::choice(ui, &mut self.style, style, style.label());
                     }
                 }
                 Kind::Standard | Kind::Dks => return None,
@@ -243,7 +243,7 @@ fn key_choice(ui: &mut egui::Ui, label: &str, usage: &mut Option<u8>) {
         .selected_text(name.unwrap_or("Choose key"))
         .show_ui(ui, |ui| {
             for (id, name) in choices() {
-                ui.selectable_value(usage, Some(id), name);
+                crate::app::theme::choice(ui, usage, Some(id), name);
             }
         });
 }
@@ -279,14 +279,14 @@ pub(super) fn picker(
         });
     let can_toggle = keys.iter().all(|k| base_usage(k).is_some());
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(&mut form.kind, Kind::Standard, "Standard");
-        ui.selectable_value(&mut form.kind, Kind::ModTap, "Mod Tap");
+        crate::app::theme::choice(ui, &mut form.kind, Kind::Standard, "Standard");
+        crate::app::theme::choice(ui, &mut form.kind, Kind::ModTap, "Mod Tap");
         ui.add_enabled_ui(can_toggle, |ui| {
-            ui.selectable_value(&mut form.kind, Kind::Toggle, "Toggle");
+            crate::app::theme::choice(ui, &mut form.kind, Kind::Toggle, "Toggle");
         })
         .response
         .on_disabled_hover_text("Toggle needs a known original key for every selection.");
-        ui.selectable_value(&mut form.kind, Kind::Dks, "Dynamic Keystrokes");
+        crate::app::theme::choice(ui, &mut form.kind, Kind::Dks, "Dynamic Keystrokes");
     });
     let action = if form.kind == Kind::Standard {
         super::picker(ui, filters, macros)
