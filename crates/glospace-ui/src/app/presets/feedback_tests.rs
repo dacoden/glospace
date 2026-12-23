@@ -482,3 +482,34 @@ fn the_window_waits_for_a_running_solid_before_closing() {
     });
     assert!(!commands(&mut app, false).contains(&Close));
 }
+
+#[test]
+fn a_solid_does_not_need_the_observer_but_never_overrides_what_it_saw() {
+    use glospace_core::shared_solid_enabled;
+    let solid = PresetLighting::Zones {
+        keybed: Some(blue(40)),
+        side: None,
+    };
+    let (fixture, mut app) = Fixture::new("no-observer");
+    let enabled = |app: &mut GloSpaceApp, lighting: &PresetLighting| {
+        edit(app, "one", lighting.clone());
+        let shown = fixture.text(app);
+        let on = fixture
+            .ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::new("apply-enabled")));
+        (
+            on == Some(true),
+            shown.iter().any(|(t, _)| t.starts_with("GloSpace checks")),
+        )
+    };
+    assert_eq!(enabled(&mut app, &solid), (shared_solid_enabled(), false));
+    // What the maintenance does every two seconds without an observer.
+    app.accept_monitor_status(None);
+    assert!(app.hardware_profiles.is_empty());
+    let unknown = enabled(&mut app, &solid);
+    assert_eq!(unknown, (shared_solid_enabled(), shared_solid_enabled()));
+    assert!(!enabled(&mut app, &rainbow(40, 45)).0);
+    // A profile that is known to be another one still blocks.
+    app.observe_hardware("fixture", (1, 0), false);
+    assert_eq!(enabled(&mut app, &solid), (false, false));
+}

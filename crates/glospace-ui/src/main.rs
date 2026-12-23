@@ -32,6 +32,8 @@ fn native_options() -> eframe::NativeOptions {
 }
 
 fn main() -> eframe::Result {
+    // As in the other two programs: print HID reports to stderr.
+    glospace_core::set_report_logging(std::env::args_os().skip(1).any(|a| a == "--trace-hid"));
     eframe::run_native(
         "GloSpace",
         native_options(),

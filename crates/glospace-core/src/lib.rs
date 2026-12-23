@@ -11,8 +11,8 @@ pub mod planner;
 pub mod presets;
 pub mod shared_solid;
 pub use glospace_protocol::{
-    recovery, shared_solid_enabled, standing, ProcessLock, Standing, Stop, MANUAL_CONFIGURATION,
-    OBSERVATION_ONLY, SHARED_SOLID,
+    recovery, set_report_logging, shared_solid_enabled, standing, ProcessLock, Standing, Stop,
+    MANUAL_CONFIGURATION, OBSERVATION_ONLY, SHARED_SOLID,
 };
 
 #[cfg(feature = "firmware-check")]

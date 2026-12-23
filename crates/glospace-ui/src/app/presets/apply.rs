@@ -68,11 +68,18 @@ impl GloSpaceApp {
                     .review(&snapshot)?
                     .into_manual()
             });
-        let matches_target = plan.as_ref().is_ok_and(|ops| {
-            self.hardware_profiles.get(&id).is_some_and(|&(a, b)| {
-                preset_target_matches(ops, (p as u8, l as u8), (a as u8, b as u8))
-            })
-        });
+        let solid = plan
+            .as_ref()
+            .is_ok_and(|ops| matches!(glospace_core::planner::shared_solid(ops), Ok(Some(_))));
+        // Without the observer nobody follows the active pair. The path of a
+        // shared Solid reads it from the keyboard and sends nothing if it differs.
+        let unknown = solid && !self.hardware_profiles.contains_key(&id);
+        let matches_target = unknown
+            || plan.as_ref().is_ok_and(|ops| {
+                self.hardware_profiles.get(&id).is_some_and(|&(a, b)| {
+                    preset_target_matches(ops, (p as u8, l as u8), (a as u8, b as u8))
+                })
+            });
         let blocked = match &plan {
             Err(e) => Some(e.clone()),
             Ok(ops) if glospace_core::shared_solid::permitted(ops).is_err() => {
@@ -114,14 +121,20 @@ impl GloSpaceApp {
             _ if self.is_busy() => Some("Another operation is in progress.".into()),
             _ => None,
         };
-        let warning = match &snapshot.lighting {
+        let warning: Cow<str> = match &snapshot.lighting {
+            _ if unknown => format!(
+                "GloSpace checks that P{} / L{} is active before it sends.",
+                p + 1,
+                l + 1
+            )
+            .into(),
             Some(PresetLighting::StaticComposition { .. } | PresetLighting::PerKey { .. }) => {
-                "Replaces the entire override table."
+                "Replaces the entire override table.".into()
             }
             Some(PresetLighting::Zones { keybed: None, .. }) => {
-                "Side-only changes may be invisible."
+                "Side-only changes may be invisible.".into()
             }
-            _ => "",
+            _ => "".into(),
         };
         let owner = egui::Id::new((
             &id,
@@ -187,7 +200,7 @@ impl GloSpaceApp {
         let notice = self.notice_for(ui.ctx(), &scope, NoticeKind::Info);
         let hint = match (&notice, state) {
             (Some(notice), _) => notice,
-            (None, "Apply") => blocked.as_deref().unwrap_or(warning),
+            (None, "Apply") => blocked.as_deref().unwrap_or(&warning),
             _ => "",
         };
         ui.add(egui::Label::new(egui::RichText::new(hint).small()).truncate())
@@ -237,9 +250,6 @@ impl GloSpaceApp {
                 });
         }
         ui.data_mut(|d| d.insert_temp(debug, open));
-        let solid = plan
-            .as_ref()
-            .is_ok_and(|ops| matches!(glospace_core::planner::shared_solid(ops), Ok(Some(_))));
         let mut clicked = clicked;
         if clicked && enabled && solid && !self.solid_notice_accepted {
             self.solid_notice = Some(owner);
