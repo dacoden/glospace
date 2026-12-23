@@ -1,8 +1,8 @@
 # GloSpace
 
-A native Linux keyboard configuration editor and profile observer for the **Glorious GMMK 3 PRO HE 75% wired ISO**. Built in Rust with egui. Independent community work, unaffiliated with Glorious.
+An open-source, native Linux alternative to Glorious CORE, built in Rust with egui. The long-term goal is to support Glorious peripherals in general. **Today it supports one keyboard, the GMMK 3 PRO HE 75% wired ISO,** and one hardware change. Independent community work, unaffiliated with Glorious.
 
-**v0.1.0-alpha.2 · early alpha · source only.** Design effects, compare key travel settings, prepare mappings and edit macros. Save settings locally and exchange presets. **GloSpace can change one thing on the keyboard: the shared Solid color.** Everything else stays on your computer. It does not replace Glorious CORE. Hardware-aware pages require a matched connected device. Contributors can use the CLI and automated tests without one.
+**v0.1.0-alpha.2 · early alpha · source only.** Design effects, compare key travel settings, prepare mappings and edit macros. Save settings locally and exchange presets. **GloSpace can change one thing on the keyboard: the shared Solid color.** Everything else stays on your computer. It does not replace Glorious CORE yet. Hardware-aware pages require a matched connected device. Contributors can use the CLI and automated tests without one.
 
 ## Before you change a color
 
@@ -10,6 +10,10 @@ A native Linux keyboard configuration editor and profile observer for the **Glor
 - **You could lose stored settings** if the cable or power fails while the keyboard saves the color. That can include key assignments and macros. GloSpace cannot read or restore them.
 - GloSpace cannot verify what the keyboard stored.
 - If a result is unclear, GloSpace pauses access to the keyboard and shows how to get it back.
+
+![Lighting editor with one violet Solid color for all keys and side strips. Apply is available and has not been pressed](docs/images/solid.png)
+
+A Solid color prepared in the editor, before **Apply**. Drawn with synthetic test data and no keyboard, so nothing was sent.
 
 **Read the [guide to the first color change](docs/FIRST-COLOR.md).** Coming from alpha.1, or going back? See [upgrade](docs/UPGRADE.md). Do not mix versions.
 
