@@ -1,6 +1,6 @@
 # Shared Solid qualification
 
-The public client remains observation-only. The following contract and [synthetic faults](../crates/glospace-protocol/src/solid/faults.rs) cover issues #1–4. They provide no authorization or procedure for interacting with a keyboard.
+Technical account of the one hardware change in alpha.2. To use it, read the [guide](FIRST-COLOR.md). The following contract and [synthetic faults](../crates/glospace-protocol/src/solid/faults.rs) cover issues #1–4. They provide no authorization for any other experiment.
 
 ## Which operation?
 
@@ -19,11 +19,11 @@ One previous supervised base change made the strips steady while steady and puls
 | [Version sequence](../crates/glospace-protocol/src/firmware.rs) | One handle, three complete ID-zero replies with matching command echoes, in KB/RF/LED order. Earlier `0103/0100/0100` predates recovery. Later `0103/0200/0101` agrees with a support package and was read again on 2026-12-22. | Historical labels cannot attest to today's device, installed bytes, response freshness or board revision. |
 | Unobserved, incomplete, contradictory or other | No match. A failed refresh or conflict invalidates that session. A new handle starts empty. A zero version word can reflect an echoed request or a bridge failure. Zero and compact replies may remain displayable but cannot qualify a session. | Saved version strings cannot supply evidence for a new connection. |
 | Variant and operation eligibility | The vendor's application lists `342d:e3f0` for the wired ISO 75% PRO HE alone. ANSI, other sizes and wireless models have other IDs. Solid has no key index, so this is narrow enough for Solid. | Only `0103/0200/0101` is eligible, read again on every connection. A silent board revision cannot be excluded. Operations that address keys need more. |
-| Distribution and consent | The [fixed policy](../crates/glospace-protocol/src/distribution.rs) refuses mutations. | Neither an offline assessment nor a person's confirmation changes policy. |
+| Distribution and consent | The [fixed policy](../crates/glospace-protocol/src/distribution.rs) admits this one operation and refuses all others. | Neither an offline assessment nor a person's confirmation changes policy. |
 
 ## Interruption and readiness
 
-The [journal](../crates/glospace-protocol/src/transaction.rs) binds a restricted transaction to the last matching selector, one expected payload and one handle. It rejects substitutions, second sends and follow-up queries. This strengthens the shared code behind the policy. There is no public writer. Selector echoes have no fresh challenge. Operators outside this coordination domain and physical switches can race a host check.
+The [journal](../crates/glospace-protocol/src/transaction.rs) binds a restricted transaction to the last matching selector, one expected payload and one handle. It rejects substitutions, second sends and follow-up queries. Selector echoes have no fresh challenge. Operators outside this coordination domain and physical switches can race a host check.
 
 Host completion, visible change, safe reuse and persistence are four different facts. A reference implementation processes the base request from live settings over multiple storage steps. The end status can be requested before pending state clears. Transport buffering and earlier unrelated activity can yield the same observed pair. Neither display, pacing nor selector timings establish a safe next command.
 
@@ -31,11 +31,11 @@ What a wrong guess can cost is limited in the reference implementation. Its stor
 
 [SaveWindow](../crates/glospace-protocol/src/solid.rs) implements it: exclusive use, one quiet second, one report, exactly one start then one end, one more quiet second. Clients use longer intervals: three seconds before, because an earlier save could still be ending, and ten after. Any other vendor event, a missing or late marker or a read error stops. The limits only end waiting. They are not storage times. A separate reader stamps each marker on arrival, also while the report is being sent. One second is the shortest accepted interval and still an assumption. A caller can ask for a longer one. **One supervised base save on the tested keyboard followed this rule on 2026-12-22:** one start, one end about 1.6 seconds later, then ten quiet seconds. One sample proves neither idle firmware nor stored data. A useful contribution is an existing redacted timing record of these markers around an ordinary color change.
 
-A host journal can block other cooperating clients after interrupted submission. For existing development operations its Completed state records host completion alone. The candidate path is stricter. The journal refuses Completed until the save window has settled, even if the caller reports success. Every client now sends the shared Solid through that path alone. The public policy still refuses it. Missing evidence must stop follow-ups, including queries and restoration. See [the way out of a stop](#the-way-out-of-a-stop). Do not clear records or retry to discover what happened.
+A host journal can block other cooperating clients after interrupted submission. For existing development operations its Completed state records host completion alone. The candidate path is stricter. The journal refuses Completed until the save window has settled, even if the caller reports success. Every client sends the shared Solid through that path alone. Missing evidence must stop follow-ups, including queries and restoration. See [the way out of a stop](#the-way-out-of-a-stop). Do not clear records or retry to discover what happened.
 
-## One switch, still off
+## One switch for one operation
 
-[The policy](../crates/glospace-protocol/src/policy.rs) has a separate switch for this operation. Before every mutating report the transport asks it whether the open transaction admits only the one fixed payload and cannot finish without a settled save. With the switch on, every other operation stays refused, including Side, Both, other effects, repeated actions and calibration. `sh scripts/check-solid-candidate.sh` tests a temporary copy with the switch on. This checkout stays off.
+[The policy](../crates/glospace-protocol/src/policy.rs) has a separate switch for this operation. Before every mutating report the transport asks it whether the open transaction admits only the one fixed payload and cannot finish without a settled save. The switch is on since alpha.2. Every other operation stays refused, including Side, Both, other effects, repeated actions and calibration.
 
 The person accepts [one short notice](../crates/glospace-core/src/shared_solid.rs) before the first change. It covers possible loss of stored settings, the shared color and what happens after an unclear result. The interface then shows Applying, Processing and Applied. It says that storage is not verified. Very dark colors and zero brightness are refused, because recovery needs lights that a person can see go out and come back. While a color is being processed the window waits before it closes.
 
@@ -68,7 +68,9 @@ A stop exists because a save may still be pending in the keyboard's working memo
 - If that port is no longer usable or got another number, recovery is not possible. There is no override.
 - A successful recovery does not show that stored settings are intact. Check profiles, key assignments and lighting afterwards.
 
-If the disk fails while access is released, GloSpace shows the last confirmed record again and says whether access is still paused. **The recovery has not been run on a keyboard.**
+If the disk fails while access is released, GloSpace shows the last confirmed record again and says whether access is still paused. **One color change was made from the app on 2026-12-23,** with the release candidate, without the background observer. GloSpace sent the five queries and one color, and nothing after it. The change finished about 17.5 seconds after Apply. The side strips and ordinary keys were steady blue and the keyboard typed normally. Whether the color survives a power cycle was not tested.
+
+**One recovery was run on a keyboard on 2026-12-23, with the command line tool and a made-up stop.** The keyboard was unplugged once for 18.6 seconds. GloSpace saw it return to the same port as a new connection, read the same firmware versions and released the stop. Only queries were sent. The color was the same before and after. A recovery after a real stop has not been tried.
 
 ## Storage exposure
 

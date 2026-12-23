@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## GloSpace v0.1.0-alpha.2 — First color change
 
+GloSpace can now change one thing on the keyboard: the shared Solid color. All other settings are still edited and saved on your computer only. This version does not replace CORE.
+
+It works with the wired GMMK 3 PRO HE 75% ISO, USB `342d:e3f0`, that reports KBv103, RFv200 and LEDv101. With any other version it does not send the color.
+
+**Read this before the first change.** The keyboard saves the color by rewriting part of its settings. If the cable or power fails during that, stored settings can be lost, including key assignments and macros. GloSpace cannot read or restore them, and it cannot verify what was stored. [Guide to the first color change](docs/FIRST-COLOR.md).
+
+**Upgrading?** Replace the app, the command line tool and the observer together. [Upgrade, go back or uninstall](docs/UPGRADE.md).
+
+- Apply one Solid color from the Lighting page or with `glospace-cli preset apply … --confirm`. Keys with their own color keep it. Every profile that uses Solid shows it.
+- A notice before the first change, visible progress, and a check that the keyboard reported the start and end of processing.
+- "Keyboard access is paused" when a result is unclear, with guided steps to get access back. Tested once on one keyboard, with the command line tool and a made-up stop.
+- Nothing is sent automatically, repeated or restored.
 - New dark palette, outlined workspaces, a small `alpha` badge, sliders filled in the same color as that badge and device cards with an original ink illustration. The light theme and saved preferences are kept.
 - Key legends stay black on every lit color and light on dim or unlit keys, without flickering during animations.
 - Brightness and speed controls offer only the steps the keyboard can represent. Existing presets keep their stored values until you edit that field.
@@ -9,7 +21,7 @@
 - Connected devices share rows of two equal cards when both fit, and stack in narrow or enlarged windows.
 - Pointing at tabs, options and list entries recolors them without moving or resizing anything.
 - `Unsaved` appears beside the preset name. Save confirmations are brief and stay with the preset they belong to.
-- Prepare one keyboard change, the shared Solid color, with a first-use notice, visible progress and a guided recovery. It stays disabled in this source.
+- alpha.1 cannot read the safety record while a stop is open or after a recovery. It then refuses the keyboard. See [going back](docs/UPGRADE.md#go-back-to-v010-alpha1).
 - Explain the travel display and switch calibration. Both remain unavailable.
 
 ## GloSpace v0.1.0-alpha.1 — Developer Preview

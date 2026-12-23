@@ -16,7 +16,7 @@ Selector observations use a request and response. The host includes the report I
 
 Physical switch IDs are independent of legends, logical HID usages and lighting slots. The four binding banks can have distinct roles. For Dynamic Keystrokes the reconstructed order is first press, second press, second release, first release. Only one threshold is user-programmable in the current evidence. Timing, cleanup and held outputs remain hardware questions. Macro storage is separate from bindings. The offline model checks 56-byte pages, 32-byte rounding and 256-byte spacing. A fifth page can extend past the slot. A vacant-looking record does not establish ownership.
 
-A plan is a description, never permission to transmit. The public distribution policy rejects mutating submissions. Protocol encoders remain for offline interoperability work. Physical qualification of a new feature requires its own safety review, including affected neighbors, effective scanner state, command retirement and restoration. No successful observation automatically unlocks a setter.
+A plan is a description, never permission to transmit. The public distribution policy rejects every mutating submission except one exact shared Solid. Protocol encoders remain for offline interoperability work. Physical qualification of a new feature requires its own safety review, including affected neighbors, effective scanner state, command retirement and restoration. No successful observation automatically unlocks a setter.
 
 ## Research provenance
 

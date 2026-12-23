@@ -1,6 +1,6 @@
 [package]
 name = "glospace-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 license = "MPL-2.0"
 edition = "2021"
 description = "Shared non-UI settings and hardware backend for GloSpace"

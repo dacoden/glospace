@@ -2,25 +2,32 @@
 
 A native Linux keyboard configuration editor and profile observer for the **Glorious GMMK 3 PRO HE 75% wired ISO**. Built in Rust with egui. Independent community work, unaffiliated with Glorious.
 
-**v0.1.0-alpha.1 developer preview · source only.** Design effects, compare key travel settings, prepare mappings and edit macros. Save settings locally and exchange presets. **This preview cannot apply settings to the keyboard and does not replace Glorious CORE.** Hardware-aware pages require a matched connected device. Contributors can use the CLI and automated tests without one.
+**v0.1.0-alpha.2 · early alpha · source only.** Design effects, compare key travel settings, prepare mappings and edit macros. Save settings locally and exchange presets. **GloSpace can change one thing on the keyboard: the shared Solid color.** Everything else stays on your computer. It does not replace Glorious CORE. Hardware-aware pages require a matched connected device. Contributors can use the CLI and automated tests without one.
 
-This page describes the developer preview source archive. Earlier installations and private development builds can have hardware writers. The CLI help states the observation-only restriction. In the GUI, Apply stays disabled and its tooltip gives the reason. Do not mix builds.
+## Before you change a color
+
+- Only the **wired GMMK 3 PRO HE 75% ISO** with firmware KBv103, RFv200 and LEDv101. With any other version GloSpace does not send the color.
+- **You could lose stored settings** if the cable or power fails while the keyboard saves the color. That can include key assignments and macros. GloSpace cannot read or restore them.
+- GloSpace cannot verify what the keyboard stored.
+- If a result is unclear, GloSpace pauses access to the keyboard and shows how to get it back.
+
+**Read the [guide to the first color change](docs/FIRST-COLOR.md).** Coming from alpha.1, or going back? See [upgrade](docs/UPGRADE.md). Do not mix versions.
 
 ## Explore the editors
 
 Design RGB effects on an interactive ISO keyboard. Edit Hall Effect actuation and Rapid Trigger, build key assignments and record macros during an explicit, focused session. Mod Tap, Toggle and Dynamic Keystrokes are available for local authoring.
 
-![Rainbow lighting editor with labeled ISO keys and disabled Apply](docs/images/lighting.png)
+![Rainbow lighting editor with labeled ISO keys. Apply is disabled because only a Solid color can be applied](docs/images/lighting.png)
 
 [Watch the local Rainbow animation (GIF, 2 seconds)](docs/images/rainbow.gif) · [Device overview](docs/images/overview.png) · [Performance](docs/images/performance.png) · [Key mapping](docs/images/mapping.png) · [Macros](docs/images/macros.png) · [Mod Tap](docs/images/advanced.png)
 
-These images show the preview interface rendered with synthetic test data. The animation shows simulated colors moving across the layout. It does not show physical LEDs or send settings.
+These images show the interface rendered with synthetic test data. The animation shows simulated colors moving across the layout. It does not show physical LEDs or send settings.
 
 ## Compatibility
 
 | Hardware | Alpha scope |
 |---|---|
-| GMMK 3 PRO HE 75% wired ISO, USB `342d:e3f0` | Exact endpoint discovery, profile and layer observation, firmware version queries and local editing |
+| GMMK 3 PRO HE 75% wired ISO, USB `342d:e3f0` | Exact endpoint discovery, profile and layer observation, firmware version queries, local editing. One shared Solid color with firmware KBv103, RFv200, LEDv101 |
 | ANSI layouts | File and geometry support where available. No hardware qualification |
 | Wireless, other sizes, other IDs and firmware revisions | No compatibility claim. Model names alone cannot authorize access |
 
@@ -50,7 +57,7 @@ target/release/glospace-cli preset --config "$demo/editor.json" import second "$
 
 This example uses preset files. A separate local configuration backup preserves saved settings only. Neither file reads existing device contents.
 
-To use the ordinary GUI, read the [upgrade and permissions notes](docs/ALPHA.md#before-use) first. It discovers devices and can exchange HID queries. Firmware update checks can contact the vendor. Local edits and animated previews send no RGB stream.
+To use the ordinary GUI, read the [upgrade and permissions notes](docs/ALPHA.md#before-use) first. It discovers devices and can exchange HID queries. Firmware update checks can contact the vendor. Local edits and animated previews send nothing. Only **Apply** changes the keyboard.
 
 ```sh
 cargo run -p glospace-ui --bin glospace
@@ -58,7 +65,7 @@ cargo run -p glospace-ui --bin glospace
 
 ## Contribute
 
-Start with [CONTRIBUTING](CONTRIBUTING.md) and the [architecture and protocol map](docs/CONTRIBUTOR-MAP.md). Pick a focused question from the [initial issues](docs/ALPHA-ISSUES.md). See the [security policy](SECURITY.md) before sharing diagnostics. [Release notes](CHANGELOG.md) describe this preview. See the [roadmap](docs/ROADMAP.md) and [source notes](docs/SOURCE-NOTES.md).
+Start with [CONTRIBUTING](CONTRIBUTING.md) and the [architecture and protocol map](docs/CONTRIBUTOR-MAP.md). Pick a focused question from the [initial issues](docs/ALPHA-ISSUES.md). See the [security policy](SECURITY.md) before sharing diagnostics. [Release notes](CHANGELOG.md) describe this version. See the [roadmap](docs/ROADMAP.md) and [source notes](docs/SOURCE-NOTES.md).
 
 ## License and development
 

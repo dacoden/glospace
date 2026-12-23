@@ -1,6 +1,6 @@
 # Initial issue drafts
 
-These proposals are for offline work. P1 blocks its own hardware capability, P2 improves development or subsequent integration and P3 covers optional expansion. None blocks the observation-only preview. **Every issue requires no hardware.** Use public specifications, independently authored synthetic cases or existing redacted observations. No device discovery, live reports, firmware execution, controlled failures on a real device or publication of private data. Follow the [testing policy](../CONTRIBUTING.md#hardware-testing-and-safety-policy). Closing an issue does not authorize hardware access.
+These proposals are for offline work. P1 blocks its own hardware capability, P2 improves development or subsequent integration and P3 covers optional expansion. None blocks the current alpha. **Every issue requires no hardware.** Use public specifications, independently authored synthetic cases or existing redacted observations. No device discovery, live reports, firmware execution, controlled failures on a real device or publication of private data. Follow the [testing policy](../CONTRIBUTING.md#hardware-testing-and-safety-policy). Closing an issue does not authorize hardware access.
 
 | Priority · labels · title | Evidence and open question | Deliverable and limits |
 |---|---|---|
@@ -16,13 +16,13 @@ These proposals are for offline work. P1 blocks its own hardware capability, P2 
 
 ## Assessment, 2026-12-22
 
-For the first four issues and for shared Solid only. The remote issues are unchanged. No writer is enabled.
+For the first four issues and for shared Solid only. Since alpha.2 the shared Solid color is enabled. No other writer is.
 
 | Issue | Result | Still open |
 |---|---|---|
 | Solid without clearing overrides | Ready to close. Plans that clear, pair, mix or replace are rejected in tests. | Nothing offline |
 | Versions and variants | Sufficient for Solid. The vendor gives this layout its own product ID, and a session without the reviewed versions stays ineligible. | Reported versions do not prove installed bytes. Operations that address keys need their own argument. |
-| Transaction readiness | The [save window](../crates/glospace-protocol/src/solid.rs) and journal rule are tested. Host success alone can no longer finish that path. | One supervised save followed the rule. One sample sets no time limit |
-| Interrupted saves | Most of the rebuild leaves an erased record that startup is designed to detect. Expected result: a settings reset. | Behavior when power fails inside an erase or the last write, a check of the prepared recovery on a keyboard |
+| Transaction readiness | The [save window](../crates/glospace-protocol/src/solid.rs) and journal rule are tested. Host success alone can no longer finish that path. | Two supervised saves finished under the rule. Two samples set no time limit |
+| Interrupted saves | Most of the rebuild leaves an erased record that startup is designed to detect. Expected result: a settings reset. | Behavior when power fails inside an erase or the last write. The recovery was checked once on a keyboard, with the command line tool and a made-up stop |
 
 For a first contribution, start with a synthetic CLI rejection test in issue 8 or document one unconfirmed identifier in issue 9. See the [roadmap](ROADMAP.md) for dependent work.

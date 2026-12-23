@@ -1,24 +1,24 @@
 # Developer roadmap
 
-## Source preview
+## Releases so far
 
-The first release targets local editing and observation on the [wired ISO model](ALPHA.md). Improve offline workflows, recovery diagnostics and tests first. The [initial issues](ALPHA-ISSUES.md) are independent contribution opportunities. No feature below is a condition for this preview.
+alpha.1 brought local editing and observation on the [wired ISO model](ALPHA.md). alpha.2 adds the first hardware change, one [shared Solid color](FIRST-COLOR.md). Offline workflows, recovery diagnostics and tests still come first. The [initial issues](ALPHA-ISSUES.md) are independent contribution opportunities.
 
-## First physical configuration candidate
+## First physical configuration change
 
-Prioritize **one shared Solid base change that retains existing overrides**. A base edit can affect both strips and the badge. Existing overrides can mask its appearance. A different Solid workflow also clears modes. The latter is excluded. One outbound setter can still schedule storage work across the 14 logical groups that hold lighting, selectors and other settings.
+Released in alpha.2: **one shared Solid base change that retains existing overrides**. A base edit can affect both strips and the badge. Existing overrides can mask its appearance. A different Solid workflow also clears modes. The latter is excluded. One outbound setter can still schedule storage work across the 14 logical groups that hold lighting, selectors and other settings.
 
-See the [shared Solid contract and fault cases](SHARED-SOLID.md) for what is implemented offline. Before considering a writer, complete the following.
+See the [shared Solid contract and fault cases](SHARED-SOLID.md) for how it works and what stays unknown. These points were settled first. Later operations have to settle them as well.
 
 The [2026-12-22 review](ALPHA-ISSUES.md#assessment-2026-12-22) judged the remaining risk against an ordinary color change, not against a firmware update.
 
 1. **Device.** Done for Solid. The product ID belongs to one model and layout, the reported versions must match on the same connection and the report has no key index.
-2. **Next command.** The rule exists offline: quiet, one report, exactly one start and end, quiet again. Anything else stops. One supervised save on a real keyboard followed it. Every Apply must still check itself.
-3. **Interruption.** The likely result is a reset of settings, which can include bindings and macros. A small risk shared with every stock save remains unmeasured. Users must be told before the first Apply. Do not interrupt a working keyboard.
-4. **Way out of a stop.** A missed marker must not block a healthy keyboard forever. Design and review a deliberate, operation-specific release. No timer or automatic clearing.
-5. **Narrow admission.** One policy entry for this one operation across the app, CLI and library, with rejection tests, then an owner decision.
+2. **Next command.** Quiet, one report, exactly one start and end, quiet again. Anything else stops. Two supervised saves on one keyboard finished under this rule, the second from the app. Every Apply checks itself.
+3. **Interruption.** The likely result is a reset of settings, which can include bindings and macros. A small risk shared with every stock save remains unmeasured. Users are told before the first Apply. Do not interrupt a working keyboard.
+4. **Way out of a stop.** A missed marker must not block a healthy keyboard forever. There is a deliberate, guided release for this one operation. No timer or automatic clearing. It worked once on one keyboard, with the command line tool and a made-up stop. The guided steps in the app use the same code but were only tested offline.
+5. **Narrow admission.** One policy entry for this one operation across the app, CLI and library, with rejection tests.
 
-No active trial is part of this release and nothing here authorizes one.
+Nothing here authorizes another trial.
 
 Off, linked Breathing and the other single-report effects use the same request and save, so they follow after a check of each encoder. Clearing or replacing overrides, composition and Performance remain separate decisions.
 
